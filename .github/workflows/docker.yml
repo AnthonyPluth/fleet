@@ -509,14 +509,14 @@ jobs:
       packages: write          # delete old versions from ghcr.io
     steps:
       - name: Delete untagged leftovers (every released version stays pullable)
-        uses: dataaxiom/ghcr-cleanup-action@d52806a0dc70b430571a37da1fde39733ffd640f   # v1.2.2
+        uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b   # v1.3.0
         with:
           package: ${{ inputs.image }}
           delete-untagged: true      # understands multi-architecture images, so tagged versions stay intact
           token: ${{ github.token }}
       - name: Delete the second image's untagged leftovers
         if: inputs.second-image != ''
-        uses: dataaxiom/ghcr-cleanup-action@d52806a0dc70b430571a37da1fde39733ffd640f   # v1.2.2
+        uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b   # v1.3.0
         with:
           package: ${{ inputs.second-image }}
           delete-untagged: true
