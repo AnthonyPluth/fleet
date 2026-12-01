@@ -294,7 +294,7 @@ jobs:
             args+=(-e "$line")
           done <<< "$SMOKE_ENV"
           # A container or network left by an earlier run on a runner that keeps its state (a self-hosted one) goes first.
-          docker rm -f smoke smoke-db > /dev/null 2>&1 || true
+          docker rm -fv smoke smoke-db > /dev/null 2>&1 || true
           docker network rm smoke-net > /dev/null 2>&1 || true
           if [ -n "$SMOKE_POSTGRES" ]; then
             docker network create smoke-net > /dev/null
@@ -321,7 +321,7 @@ jobs:
       - name: Remove the start check's containers and network
         if: always()
         run: |
-          docker rm -f smoke smoke-db > /dev/null 2>&1 || true
+          docker rm -fv smoke smoke-db > /dev/null 2>&1 || true
           docker network rm smoke-net > /dev/null 2>&1 || true
 
       # The second image, with a build cache of its own so the two don't overwrite each other's.

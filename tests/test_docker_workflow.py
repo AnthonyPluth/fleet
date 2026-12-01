@@ -434,12 +434,12 @@ class Scripts(unittest.TestCase):
         result = with_fake_docker(text, {"FILE": "-v", "VARIABLES": ""})
         self.assertEqual(result.stdout.splitlines(), ["compose", "--file=-v", "config", "--quiet", "FLEET_COMPOSE=unset"])
 
-    def start_check(self, **env: str) -> list[str]:
+    def start_check(self, **env: str) -> list[list[str]]:
         text = script("build", "Check the image starts").split("for _ in $(seq 1 30)", 1)[0]
         with tempfile.TemporaryDirectory() as bin_dir:
             fake = Path(bin_dir) / "docker"
             log = Path(bin_dir) / "log"
-            fake.write_text(f'#!/bin/sh\necho "$*" >> {log}\n', encoding="utf-8")
+            fake.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" >> {log}\necho --- >> {log}\n", encoding="utf-8")
             fake.chmod(0o755)
             sleep = Path(bin_dir) / "sleep"
             sleep.write_text("#!/bin/sh\n", encoding="utf-8")
@@ -447,21 +447,22 @@ class Scripts(unittest.TestCase):
             result = bash(text, {"PATH": f"{bin_dir}:/usr/bin:/bin", "IMAGE": "runway", "SMOKE_PORT": "8000",
                                  "SMOKE_ENV": "A=1\n\nB=two words\n", "SMOKE_POSTGRES": "", **env})
             self.assertEqual(result.returncode, 0, result.stderr)
-            return log.read_text(encoding="utf-8").splitlines()
+            return [call.splitlines() for call in log.read_text(encoding="utf-8").split("---\n") if call]
 
     def test_the_start_check_passes_each_environment_line_as_one_argument(self) -> None:
-        self.assertEqual(self.start_check(), ["rm -f smoke smoke-db", "network rm smoke-net",
-                                               "run -d --name smoke -p 8765:8000 -e A=1 -e B=two words runway:smoke"])
+        self.assertEqual(self.start_check(), [
+            ["rm", "-fv", "smoke", "smoke-db"], ["network", "rm", "smoke-net"],
+            ["run", "-d", "--name", "smoke", "-p", "8765:8000", "-e", "A=1", "-e", "B=two words", "runway:smoke"]])
 
     def test_the_start_check_runs_a_database_on_a_private_network_when_asked(self) -> None:
-        lines = self.start_check(SMOKE_POSTGRES="postgres:16")
-        self.assertEqual(lines, [
-            "rm -f smoke smoke-db", "network rm smoke-net", "network create smoke-net",
-            "run -d --name smoke-db --network smoke-net --network-alias smoke-db -e POSTGRES_USER=smoke "
-            "-e POSTGRES_PASSWORD=smoke -e POSTGRES_DB=smoke -e PGDATA=/var/lib/postgresql/pgdata "
-            "--tmpfs /var/lib/postgresql postgres:16 -c fsync=off",
-            "exec smoke-db pg_isready -U smoke -d smoke -h 127.0.0.1",
-            "run -d --name smoke -p 8765:8000 -e A=1 -e B=two words --network smoke-net runway:smoke"])
+        self.assertEqual(self.start_check(SMOKE_POSTGRES="postgres:16"), [
+            ["rm", "-fv", "smoke", "smoke-db"], ["network", "rm", "smoke-net"], ["network", "create", "smoke-net"],
+            ["run", "-d", "--name", "smoke-db", "--network", "smoke-net", "--network-alias", "smoke-db",
+             "-e", "POSTGRES_USER=smoke", "-e", "POSTGRES_PASSWORD=smoke", "-e", "POSTGRES_DB=smoke",
+             "-e", "PGDATA=/var/lib/postgresql/pgdata", "--tmpfs", "/var/lib/postgresql", "postgres:16", "-c", "fsync=off"],
+            ["exec", "smoke-db", "pg_isready", "-U", "smoke", "-d", "smoke", "-h", "127.0.0.1"],
+            ["run", "-d", "--name", "smoke", "-p", "8765:8000", "-e", "A=1", "-e", "B=two words", "--network", "smoke-net",
+             "runway:smoke"]])
 
     def test_the_start_check_fails_when_the_database_never_accepts_connections(self) -> None:
         text = script("build", "Check the image starts").split("for _ in $(seq 1 30)", 1)[0]
@@ -476,14 +477,14 @@ class Scripts(unittest.TestCase):
 
     def test_the_start_checks_containers_and_network_are_removed_before_and_always_after(self) -> None:
         check = script("build", "Check the image starts")
-        self.assertLess(check.index("docker rm -f smoke smoke-db"), check.index("docker run"))
+        self.assertLess(check.index("docker rm -fv smoke smoke-db"), check.index("docker run"))
         self.assertLess(check.index("docker network rm smoke-net"), check.index("docker network create"))
         cleanup = position("build", "Remove the start check's containers and network")
         self.assertEqual(cleanup, position("build", "Check the image starts") + 1)
         step = steps("build")[cleanup]
         self.assertEqual(step["if"], "always()")
         self.assertEqual(script("build", "Remove the start check's containers and network"),
-                         "docker rm -f smoke smoke-db > /dev/null 2>&1 || true\n"
+                         "docker rm -fv smoke smoke-db > /dev/null 2>&1 || true\n"
                          "docker network rm smoke-net > /dev/null 2>&1 || true\n\n")
 
     def test_smoke_postgres_takes_an_image_reference_and_nothing_else(self) -> None:
@@ -512,6 +513,15 @@ class SelfTest(unittest.TestCase):
         self.assertNotIn("publish", job["with"])
         self.assertIn("FLEET_SMOKE=on", SELF_TEST.read_text(encoding="utf-8"))
         self.assertEqual(parsed(SELF_TEST)["jobs"]["docker-outputs"]["needs"], "[docker]")
+
+    def test_the_self_test_gives_the_fixture_a_database_it_must_reach(self) -> None:
+        given = parsed(SELF_TEST)["jobs"]["docker"]["with"]
+        self.assertEqual(given["smoke-postgres"], "mirror.gcr.io/library/postgres:16")
+        self.assertIn("smoke-env: |\n        FLEET_SMOKE=on\n        FLEET_SMOKE_DB=smoke-db:5432\n",
+                      SELF_TEST.read_text(encoding="utf-8"))
+        text = FIXTURE.read_text(encoding="utf-8")
+        self.assertIn('nc -w 3 \\"${FLEET_SMOKE_DB%:*}\\" \\"${FLEET_SMOKE_DB#*:}\\"', text)
+        self.assertIn("exit 1", text.split("FLEET_SMOKE_DB%", 1)[1].split("exec httpd")[0])
 
     def test_the_fixture_runs_as_a_user_and_needs_the_environment(self) -> None:
         text = FIXTURE.read_text(encoding="utf-8")
