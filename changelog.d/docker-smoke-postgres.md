@@ -1,0 +1,4 @@
+---
+kind: added
+---
+`docker.yml` has a `smoke-postgres` input for an app that needs a database to start: a Postgres image reference (`postgres:16`, or `postgres:16@sha256:<digest>` to pin it) that the start check runs on a private Docker network with the host `smoke-db` and the user, password and database all `smoke` (tmpfs data, fsync off, waits for `pg_isready` for up to 60 seconds) and starts the app's container on the same network, so `smoke-env` can pass `DATABASE_URL=postgresql://smoke:smoke@smoke-db:5432/smoke` (fleet doesn't know the app's variable names); the always() cleanup removes the database and the network. Empty by default: no database, nothing else changes. What apps do: nothing, unless the image needs a database to start; then pass `smoke-postgres` and the URL in `smoke-env`. `docs/adopting.md`; `tests/test_docker_workflow.py`.
