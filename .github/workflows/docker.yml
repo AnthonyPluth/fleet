@@ -74,6 +74,10 @@ on:
         description: Environment variables for the start check's container, one NAME=value per line ("RUNWAY_ALLOW_NO_AUTH=1"). Not for secrets.
         type: string
         default: ""
+      smoke-postgres:
+        description: A Postgres image ("postgres:16", or "postgres:16@sha256:..." to pin it by digest) the start check runs on a private Docker network, with the host smoke-db and the user, password and database all smoke, so smoke-env can pass DATABASE_URL=postgresql://smoke:smoke@smoke-db:5432/smoke; its data is on tmpfs with fsync off, and the start check waits until it accepts connections. Empty (the default) starts no database.
+        type: string
+        default: ""
       second-image:
         description: A second image's name in the owner's registry ("darkroom-browser"), lowercase, built from the same context and published under the same release; empty (the default) for none. Pass it on both calls, like image.
         type: string
@@ -161,6 +165,7 @@ jobs:
           IMAGE: ${{ inputs.image }}
           SMOKE_PORT: ${{ inputs.smoke-port }}
           SMOKE_ENV: ${{ inputs.smoke-env }}
+          SMOKE_POSTGRES: ${{ inputs.smoke-postgres }}
           SECOND_IMAGE: ${{ inputs.second-image }}
           SECOND_DOCKERFILE: ${{ inputs.second-dockerfile }}
           SECOND_SMOKE_COMMAND: ${{ inputs.second-smoke-command }}
@@ -186,6 +191,9 @@ jobs:
             done <<< "$2"
           }
           assignments smoke-env "$SMOKE_ENV"
+          if [ -n "$SMOKE_POSTGRES" ] && ! [[ "$SMOKE_POSTGRES" =~ ^[a-z0-9]+([._/-][a-z0-9]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[a-f0-9]{64})?$ ]]; then
+            echo "::error::smoke-postgres must be an image reference (postgres:16, or postgres:16@sha256:<64 hex digits>)"; exit 1
+          fi
           # A path in the repository: no leading /, and no part that starts with a dot (so no ..) or a dash.
           path='^([A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*$'
           if [ -n "$SECOND_IMAGE" ]; then
@@ -278,24 +286,43 @@ jobs:
           IMAGE: ${{ inputs.image }}
           SMOKE_PORT: ${{ inputs.smoke-port }}
           SMOKE_ENV: ${{ inputs.smoke-env }}
+          SMOKE_POSTGRES: ${{ inputs.smoke-postgres }}
         run: |
           args=()
           while IFS= read -r line; do
             [ -n "$line" ] || continue
             args+=(-e "$line")
           done <<< "$SMOKE_ENV"
-          # A container left by an earlier run on a runner that keeps its state (a self-hosted one) goes first.
-          docker rm -f smoke > /dev/null 2>&1 || true
+          # A container or network left by an earlier run on a runner that keeps its state (a self-hosted one) goes first.
+          docker rm -f smoke smoke-db > /dev/null 2>&1 || true
+          docker network rm smoke-net > /dev/null 2>&1 || true
+          if [ -n "$SMOKE_POSTGRES" ]; then
+            docker network create smoke-net > /dev/null
+            docker run -d --name smoke-db --network smoke-net --network-alias smoke-db \
+              -e POSTGRES_USER=smoke -e POSTGRES_PASSWORD=smoke -e POSTGRES_DB=smoke \
+              -e PGDATA=/var/lib/postgresql/pgdata --tmpfs /var/lib/postgresql "$SMOKE_POSTGRES" -c fsync=off > /dev/null
+            ready=false
+            for _ in $(seq 1 60); do
+              if docker exec smoke-db pg_isready -U smoke -d smoke -h 127.0.0.1 > /dev/null 2>&1; then ready=true; break; fi
+              sleep 1
+            done
+            if [ "$ready" != true ]; then
+              docker logs smoke-db; echo "::error::the smoke-postgres database didn't accept connections within 60 seconds"; exit 1
+            fi
+            args+=(--network smoke-net)
+          fi
           docker run -d --name smoke -p "8765:$SMOKE_PORT" "${args[@]}" "$IMAGE:smoke"
           for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8765/healthz; then exit 0; fi
             sleep 1
           done
           docker logs smoke; exit 1
-      # Whether the check passed, failed or was cancelled, so the name and the port are free for the next run.
-      - name: Remove the start check's container
+      # Whether the check passed, failed or was cancelled, so the names, the port and the network are free for the next run.
+      - name: Remove the start check's containers and network
         if: always()
-        run: docker rm -f smoke > /dev/null 2>&1 || true
+        run: |
+          docker rm -f smoke smoke-db > /dev/null 2>&1 || true
+          docker network rm smoke-net > /dev/null 2>&1 || true
 
       # The second image, with a build cache of its own so the two don't overwrite each other's.
       - name: Build the second image for this runner
