@@ -765,6 +765,8 @@ jobs:
       dockerfile: tests/fixtures/docker/Dockerfile
       smoke-env: |
         FLEET_SMOKE=on
+        FLEET_SMOKE_DB=smoke-db:5432
+      smoke-postgres: mirror.gcr.io/library/postgres:16
       second-image: fleet-self-test-second
       second-dockerfile: tests/fixtures/docker/Dockerfile.second
       second-smoke-command: |
