@@ -633,7 +633,7 @@ class SyncWorkflow(unittest.TestCase):
 
     def test_the_private_key_is_read_by_the_token_step_alone(self) -> None:
         holders = [name for name, source in self.steps.items() if "secrets.FLEET_BOT_PRIVATE_KEY" in source]
-        self.assertEqual(sorted(holders), ["The App is configured", "actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510   # v3.3.0"])
+        self.assertEqual(sorted(holders), ["The App is configured", "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc   # v3.4.0"])
         guard = self.steps["The App is configured"]
         self.assertIn("HAS_KEY: ${{ secrets.FLEET_BOT_PRIVATE_KEY != '' }}", guard)
         self.assertNotIn("${{ secrets.FLEET_BOT_PRIVATE_KEY }}", guard)
@@ -664,7 +664,7 @@ class SyncWorkflow(unittest.TestCase):
         self.assertIn('[[ "$existing" =~ ^[0-9]+$ ]]', script)
         self.assertIn('[[ "$bot_id" =~ ^[0-9]+$ ]]', script)
         self.assertIn("--input", script)
-        for step in ("Open the migration issue unless one is open", "Push the branch and open or update the pull request", "actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510   # v3.3.0", "The App is configured"):
+        for step in ("Open the migration issue unless one is open", "Push the branch and open or update the pull request", "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc   # v3.4.0", "The App is configured"):
             self.assertIn("inputs.fixture == ''", self.steps[step], step)
             self.assertIn("!inputs.dry-run", self.steps[step], step)
 
