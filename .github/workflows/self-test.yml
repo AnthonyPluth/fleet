@@ -495,6 +495,90 @@ jobs:
       fleet-ref: ${{ github.sha }}
       fixture: tests/fixtures/events/mining-tasks-tick.json
 
+  # The agent task (FLEET-AGENT-TASK) on fixture events, in dry run: only the decide job runs, printing the decision,
+  # the model and the prompt, and nothing is read from or written to GitHub; no agent runs and no secret is passed.
+  # The owner labelling an open mined task (its Model section says Opus) runs; another user's label, another label and
+  # a closed issue skip; and the model case (the owner's issue, Haiku in a bold **Model** section, under a template
+  # comment naming Opus and Sonnet, with hidden text in its body) runs on Haiku. The called workflow's jobs ask for
+  # `issues: write`, `contents: write` and `pull-requests: write`, so each caller grants them; agent-task-verdicts
+  # checks the decisions and models through the workflow's outputs.
+  agent-task-owner:
+    name: Agent task (owner's label, dry run)
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    uses: ./.github/workflows/agent-task.yml   # zizmor: ignore[self-repository] fleet self-check requires this form
+    with:
+      fleet-ref: ${{ github.sha }}
+      fixture: tests/fixtures/events/agent-task-owner.json
+
+  agent-task-other-user:
+    name: Agent task (another user's label, dry run)
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    uses: ./.github/workflows/agent-task.yml   # zizmor: ignore[self-repository] fleet self-check requires this form
+    with:
+      fleet-ref: ${{ github.sha }}
+      fixture: tests/fixtures/events/agent-task-other-user.json
+
+  agent-task-other-label:
+    name: Agent task (another label, dry run)
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    uses: ./.github/workflows/agent-task.yml   # zizmor: ignore[self-repository] fleet self-check requires this form
+    with:
+      fleet-ref: ${{ github.sha }}
+      fixture: tests/fixtures/events/agent-task-other-label.json
+
+  agent-task-closed:
+    name: Agent task (closed issue, dry run)
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    uses: ./.github/workflows/agent-task.yml   # zizmor: ignore[self-repository] fleet self-check requires this form
+    with:
+      fleet-ref: ${{ github.sha }}
+      fixture: tests/fixtures/events/agent-task-closed.json
+
+  agent-task-model:
+    name: Agent task (the Model section, dry run)
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    uses: ./.github/workflows/agent-task.yml   # zizmor: ignore[self-repository] fleet self-check requires this form
+    with:
+      fleet-ref: ${{ github.sha }}
+      fixture: tests/fixtures/events/agent-task-model.json
+
+  agent-task-verdicts:
+    name: Agent task (dry run) verdicts
+    needs: [agent-task-owner, agent-task-other-user, agent-task-other-label, agent-task-closed, agent-task-model]
+    runs-on: ubuntu-latest   # hosted: fleet's own CI, a few lines of shell
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Each fixture reached the decision and model it should
+        env:
+          OWNER: ${{ needs.agent-task-owner.outputs.decision }}:${{ needs.agent-task-owner.outputs.model }}
+          OTHER_USER: ${{ needs.agent-task-other-user.outputs.decision }}:${{ needs.agent-task-other-user.outputs.model }}
+          OTHER_LABEL: ${{ needs.agent-task-other-label.outputs.decision }}:${{ needs.agent-task-other-label.outputs.model }}
+          CLOSED: ${{ needs.agent-task-closed.outputs.decision }}:${{ needs.agent-task-closed.outputs.model }}
+          MODEL: ${{ needs.agent-task-model.outputs.decision }}:${{ needs.agent-task-model.outputs.model }}
+        run: |
+          echo "owner: $OWNER; other user: $OTHER_USER; other label: $OTHER_LABEL; closed: $CLOSED; model: $MODEL"
+          [ "$OWNER" = run:claude-opus-5-5 ] || { echo "::error::The owner's label gave $OWNER"; exit 1; }
+          [ "$MODEL" = run:claude-haiku-5-5 ] || { echo "::error::The Model section gave $MODEL"; exit 1; }
+          for skipped in "$OTHER_USER" "$OTHER_LABEL" "$CLOSED"; do
+            [ "$skipped" = skip: ] || { echo "::error::A label that starts nothing gave $skipped"; exit 1; }
+          done
+
   # The merge gate decides this pull request's own head in dry run: it prints the status it would post (pending while
   # this very workflow runs) and never posts, merges, marks ready or starts anything. The called job asks for the write permissions
   # the real gate needs, so the caller must grant them (a called workflow can't be given more than its caller has).

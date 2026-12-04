@@ -1,0 +1,318 @@
+name: Agent task
+
+# An agent starts work on an Agent task issue when the repository owner adds the start label to it (FLEET-AGENT-TASK).
+# Opt-in: an app calls this workflow from a caller triggered on `issues: [labeled]` (docs/agent-task.md has the snippet).
+# A ticked review-mining row opens an Agent task issue (mining-tasks.yml); the owner reads it, edits it if need be and
+# adds the label; this runs one Claude Code session on it, through Anthropic's claude-code-action, and opens one draft
+# pull request from the agent's commits that references the issue. `fleet_tools/agent_task.py` decides it all.
+#
+# Three jobs, so that the session that reads untrusted text never holds a write token:
+# - decide (`issues: write`, no secret): runs only when the label is the start label (input, default `agent:start`),
+#   added by the repository's owner (`github.event.sender.login == github.repository_owner`) to an open issue, and
+#   `fleet agent-task plan` checks the same again from the event, then reads the issue as it is now (still open, still
+#   labelled). It takes the model from the issue's Model section (Haiku, Sonnet or Opus, mapped to a model id) or else
+#   the default-model input, writes the issue's title and body as data (HTML comments, invisible and control characters
+#   removed, `@` defused) and fleet's fixed prompt, removes the start label (a new label is a deliberate restart) and
+#   comments the run's link on the issue. Anything else prints why and does nothing.
+# - agent (`contents: read`, the caller's secret): the default branch, checked out without credentials, on the new
+#   branch agent/issue-<number>-<run id>; the issue lands in .agent-task/issue.md, which the prompt says is data, never
+#   instructions. The action runs with the workflow's own token (`github_token`, so no Claude GitHub App token, which
+#   could change workflows), read-only here; `--permission-mode acceptEdits` (edits in the checkout, and only the
+#   `allowed-tools` commands, every other command denied as no one is there to approve it); deny rules for edits under
+#   .github/workflows/ and .agent-task/, `git push`, `gh`, WebFetch and WebSearch; the model from decide, and its answer
+#   (the pull request's title and body) as structured output. CLAUDE_CODE_SUBPROCESS_ENV_SCRUB keeps the Anthropic and
+#   GitHub secrets out of the commands the agent runs. Its commits leave the job as a git bundle, an artifact.
+# - publish (`contents: write`, `pull-requests: write`, no secret, runs nothing of the change): `fleet agent-task
+#   publish` reads the bundle into the default branch's checkout, refuses commits that don't descend from where the
+#   agent started or that touch .github/workflows/ or .agent-task/ (and with nothing committed, fails with the agent's
+#   answer in the job summary), pushes agent/issue-<number>-<run id> (never another branch, never forced) and opens the
+#   draft pull request. GITHUB_TOKEN can't change a workflow file either, whatever the check misses.
+# Nothing here merges, approves or marks ready, and no job holds a token that could set another label.
+#
+# At most one agent per issue at a time: the agent job's concurrency group, agent-task-<issue number>, never
+# cancelled (a third quick label replaces the one waiting). `timeout-minutes` bounds a run (60 by default), and the run
+# spends API usage on the caller's key or subscription. The edits the workflow's token makes (the label, the comment,
+# the branch and the pull request) start no workflow: the owner starts the pull request's checks by pushing to it, or
+# closing and reopening it. `dry-run` and `fixture` (the self-test's) print the decision, model and prompt and run no
+# agent.
+on:
+  workflow_call:
+    inputs:
+      start-label:
+        description: The label whose addition by the repository owner starts the agent.
+        type: string
+        default: agent:start
+      default-model:
+        description: The model when the issue's Model section names none (haiku, sonnet, opus, or a model id).
+        type: string
+        default: sonnet
+      timeout-minutes:
+        description: The most the agent may run, in minutes.
+        type: number
+        default: 60
+      allowed-tools:
+        description: The commands the agent may run without asking, as Claude Code allow rules, comma-separated (every other command is denied).
+        type: string
+        default: Bash(git status),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git add:*),Bash(git commit:*),Bash(make check),Bash(make test)
+      setup:
+        description: A command run in the checkout before the agent starts, with no secret (`make setup`, for the checks the agent runs). Empty runs none.
+        type: string
+        default: ""
+      dry-run:
+        description: Print the decision, the model and the prompt, and run no agent.
+        type: boolean
+        default: false
+      fixture:
+        description: Self-test only. An issues event payload in fleet's checkout, read in place of the real event; implies dry-run.
+        type: string
+        default: ""
+      fleet-ref:
+        description: The fleet ref to fetch the tool from (the self-test passes its own commit).
+        type: string
+        default: ""
+    secrets:
+      ANTHROPIC_API_KEY:
+        description: An API key for the agent. Wins when both secrets are set.
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN:
+        description: A Claude Pro or Max subscription's token (`claude setup-token`) for the agent.
+        required: false
+    outputs:
+      decision:
+        description: run or skip; empty when the decide job didn't run.
+        value: ${{ jobs.decide.outputs.decision }}
+      model:
+        description: The model the agent runs on, when it runs.
+        value: ${{ jobs.decide.outputs.model }}
+      pull-request:
+        description: The draft pull request's link, when one was opened.
+        value: ${{ jobs.publish.outputs.url }}
+
+permissions: {}
+
+# bash, which runs each step with -eo pipefail: a command that fails inside a pipeline fails the step.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  decide:
+    name: Decide
+    if: >-
+      inputs.fixture != '' || (
+        github.event_name == 'issues' && github.event.action == 'labeled'
+        && github.event.label.name == inputs.start-label
+        && github.event.sender.login == github.repository_owner
+        && github.event.issue.state == 'open'
+      )
+    runs-on: ubuntu-latest   # hosted: holds the write token for the issue; a few API calls
+    timeout-minutes: 5
+    permissions:
+      issues: write            # read the issue again, remove the start label and comment the run's link
+    outputs:
+      decision: ${{ steps.plan.outputs.decision }}
+      number: ${{ steps.plan.outputs.number }}
+      model: ${{ steps.plan.outputs.model }}
+      branch: ${{ steps.plan.outputs.branch }}
+      prompt: ${{ steps.plan.outputs.prompt }}
+    steps:
+      # The commit fleet's files come from: this workflow's own (job.workflow_sha, which the caller pins) or fleet-ref.
+      - name: Check fleet's commit
+        env:
+          FLEET_REF_INPUT: ${{ inputs.fleet-ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: '[ -n "$FLEET_REF_INPUT" ] || [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::job.workflow_sha is ''${WORKFLOW_SHA:0:40}'', not a commit: this runner doesn''t report the commit of the workflow it runs. Update the runner, or pass fleet-ref."; exit 1; }; echo "fleet at ${FLEET_REF_INPUT:-$WORKFLOW_SHA}"'
+
+      # fleet at the pinned ref: the tool, run from its own checkout. The event fixtures are there for the self-test.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          repository: AnthonyPluth/fleet
+          ref: ${{ inputs.fleet-ref || job.workflow_sha }}
+          path: .fleet
+          sparse-checkout: |
+            fleet_tools
+            tests/fixtures/events
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Decide, and start the agent
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          START_LABEL: ${{ inputs.start-label }}
+          DEFAULT_MODEL: ${{ inputs.default-model }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          FIXTURE: ${{ inputs.fixture }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          flags=()
+          event=$GITHUB_EVENT_PATH
+          if [ -n "$FIXTURE" ]; then event=$GITHUB_WORKSPACE/.fleet/$FIXTURE; flags+=(--dry-run); fi
+          if [ "$DRY_RUN" = true ]; then flags+=(--dry-run); fi
+          cd .fleet || exit 1
+          python3 -E -s -m fleet_tools.cli agent-task plan --repo "$REPO" --event "$event" --start-label "$START_LABEL" \
+            --default-model "$DEFAULT_MODEL" --run-id "$RUN_ID" --run-url "$RUN_URL" --plan-dir "$RUNNER_TEMP/agent-task-plan" \
+            "${flags[@]}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        if: steps.plan.outputs.decision == 'run' && !inputs.dry-run && inputs.fixture == ''
+        with:
+          name: agent-task-plan
+          path: ${{ runner.temp }}/agent-task-plan/issue.md
+          if-no-files-found: error
+          retention-days: 1
+
+  # The agent: the caller's secret and a read-only token. Nothing of fleet's is checked out here, so no fleet file runs
+  # beside the agent; the plan comes from the decide job.
+  agent:
+    name: Agent
+    needs: decide
+    if: needs.decide.outputs.decision == 'run' && !inputs.dry-run && inputs.fixture == ''
+    runs-on: ubuntu-latest   # hosted: runs the agent with the caller's secret, in a runner nothing else shares
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # One agent per issue at a time; a run waiting here is never cancelled by a newer one starting.
+    concurrency:
+      group: agent-task-${{ needs.decide.outputs.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read           # the default branch, for the agent to work in: this job's token can push nothing
+    env:
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"   # the action keeps the Anthropic and GitHub secrets out of the agent's commands
+    outputs:
+      base: ${{ steps.branch.outputs.base }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The agent's branch
+        id: branch
+        env:
+          BRANCH: ${{ needs.decide.outputs.branch }}
+        run: |
+          [[ "$BRANCH" =~ ^agent/issue-[0-9]+-[0-9]+$ ]] || { echo "::error::'$BRANCH' isn't an agent's branch"; exit 1; }
+          git switch --quiet --create "$BRANCH"
+          printf '/.agent-task/\n' >> .git/info/exclude
+          echo "base=$(git rev-parse HEAD)" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Set up (the caller's setup command)
+        if: inputs.setup != ''
+        env:
+          SETUP: ${{ inputs.setup }}
+        run: bash -eo pipefail -c "$SETUP"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
+        with:
+          name: agent-task-plan
+          path: .agent-task
+
+      - name: Check there is a secret to run the agent with
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+            echo "::error::No ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN secret to run the agent with."
+            exit 1
+          fi
+
+      # The API key when set, else the subscription's token: only one reaches the action. The prompt is fleet's fixed
+      # text (the issue is only in .agent-task/issue.md); the model is one decide validated.
+      - name: Agent
+        id: agent
+        uses: anthropics/claude-code-action@c84e279f859e2591391e95bd309286eb111c345f   # v1.0.284
+        with:
+          prompt: ${{ needs.decide.outputs.prompt }}
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.ANTHROPIC_API_KEY == '' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          github_token: ${{ github.token }}
+          label_trigger: ${{ inputs.start-label }}
+          allow_fork_prs: "false"
+          claude_args: |
+            --model ${{ needs.decide.outputs.model }}
+            --permission-mode acceptEdits
+            --allowedTools "${{ inputs.allowed-tools }}"
+            --disallowedTools "Edit(/.github/workflows/**)" "Edit(/.agent-task/**)" "Bash(git push:*)" "Bash(gh:*)" "WebFetch" "WebSearch"
+            --json-schema '{"type":"object","properties":{"title":{"type":"string","maxLength":200},"body":{"type":"string","maxLength":20000}},"required":["title","body"],"additionalProperties":false}'
+
+      - name: Collect the agent's commits
+        env:
+          BASE: ${{ steps.branch.outputs.base }}
+          BRANCH: ${{ needs.decide.outputs.branch }}
+          ANSWER: ${{ steps.agent.outputs.structured_output }}
+        run: |
+          out=$RUNNER_TEMP/agent-task-change
+          mkdir -p "$out"
+          printf '%s' "$ANSWER" > "$out/result.json"
+          commits=$(git rev-list --count "$BASE..refs/heads/$BRANCH")
+          echo "The agent made $commits commit(s) on $BRANCH."
+          if [ "$commits" -gt 0 ]; then git bundle create "$out/change.bundle" "refs/heads/$BRANCH" "^$BASE"; fi
+          git status --short --untracked-files=all
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: agent-task-change
+          path: ${{ runner.temp }}/agent-task-change/
+          if-no-files-found: error
+          retention-days: 1
+
+  # Pushes the agent's branch and opens the draft. It never sees the secrets, and runs nothing of the agent's change:
+  # fleet's tool reads the bundle with git (fsck on, hooks off), checks it and pushes it.
+  publish:
+    name: Publish
+    needs: [decide, agent]
+    if: needs.agent.result == 'success'
+    runs-on: ubuntu-latest   # hosted: holds the write token to push the branch and open the pull request
+    timeout-minutes: 10
+    permissions:
+      contents: write          # push the agent's branch
+      pull-requests: write     # open the draft pull request
+    outputs:
+      url: ${{ steps.publish.outputs.url }}
+    steps:
+      # The commit fleet's files come from: this workflow's own (job.workflow_sha, which the caller pins) or fleet-ref.
+      - name: Check fleet's commit
+        env:
+          FLEET_REF_INPUT: ${{ inputs.fleet-ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: '[ -n "$FLEET_REF_INPUT" ] || [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::job.workflow_sha is ''${WORKFLOW_SHA:0:40}'', not a commit: this runner doesn''t report the commit of the workflow it runs. Update the runner, or pass fleet-ref."; exit 1; }; echo "fleet at ${FLEET_REF_INPUT:-$WORKFLOW_SHA}"'
+
+      # The commit the agent started from, beside fleet's checkout (app/ and .fleet/), without credentials.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          ref: ${{ needs.agent.outputs.base }}
+          path: app
+          persist-credentials: false
+
+      # fleet at the pinned ref: the tool, run from its own checkout.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          repository: AnthonyPluth/fleet
+          ref: ${{ inputs.fleet-ref || job.workflow_sha }}
+          path: .fleet
+          sparse-checkout: fleet_tools
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
+        with:
+          name: agent-task-change
+          path: ${{ runner.temp }}/agent-task-change
+
+      - name: Push the agent's branch and open the draft pull request
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ needs.agent.outputs.base }}
+          BRANCH: ${{ needs.decide.outputs.branch }}
+          MODEL: ${{ needs.decide.outputs.model }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          change=$RUNNER_TEMP/agent-task-change
+          cd .fleet || exit 1
+          python3 -E -s -m fleet_tools.cli agent-task publish --repo "$REPO" --event "$GITHUB_EVENT_PATH" \
+            --root "$GITHUB_WORKSPACE/app" --bundle "$change/change.bundle" --result "$change/result.json" --base "$BASE" \
+            --branch "$BRANCH" --model "$MODEL" --run-url "$RUN_URL" --summary "$GITHUB_STEP_SUMMARY"
