@@ -7,7 +7,7 @@ The snippets name the release as `vX.Y.Z`: every merge to fleet's `main` is a re
 ## Adopting, step by step
 
 1. **Pick a release** and pin every fleet workflow at its commit, with the tag in the comment (`uses: AnthonyPluth/fleet/.github/workflows/<name>.yml@<commit>   # vX.Y.Z`). All the pins move together: `sync.yml` fails when they disagree.
-2. **Write the callers** you want, one file each in `.github/workflows/`, from the sections below: [Security scans](#security-scans), [Deep-scan reminder](#deep-scan-reminder), [Agent review](#agent-review), [Review mining](#review-mining) and [its tasks caller](#ticked-rows-become-agent-tasks), [Merge gate](#merge-gate) and [its threads caller](#open-review-threads), [Checks](#checks), [Content sync](#content-sync-two-pins-two-bots), [Verify](#verify-control-smoke-verify-flows), [Docs](#docs), [Screenshot diff](#screenshot-diff), [Cancel runs on close](#cancel-runs-on-close), [Docker image](#docker-image) and [Tidy releases](#tidy-releases). A caller passes each secret by name (`secrets: inherit` would hand over every secret the repository has) and grants exactly the permissions its section lists.
+2. **Write the callers** you want, one file each in `.github/workflows/`, from the sections below: [Security scans](#security-scans), [Deep-scan reminder](#deep-scan-reminder), [Agent review](#agent-review), [Review mining](#review-mining) and [its tasks caller](#ticked-rows-become-agent-tasks), [Agent tasks](#agent-tasks), [Merge gate](#merge-gate) and [its threads caller](#open-review-threads), [Checks](#checks), [Content sync](#content-sync-two-pins-two-bots), [Verify](#verify-control-smoke-verify-flows), [Docs](#docs), [Screenshot diff](#screenshot-diff), [Cancel runs on close](#cancel-runs-on-close), [Docker image](#docker-image) and [Tidy releases](#tidy-releases). A caller passes each secret by name (`secrets: inherit` would hand over every secret the repository has) and grants exactly the permissions its section lists.
 3. **Set `[tool.fleet]`** in `pyproject.toml` ([`[tool.fleet]`](#toolfleet)), key by key: a check runs only where its key is set. Add `[tool.fleet.verification]` (with `guides` once the app has [verification guides](#verification-guides)) when the pull requests carry a [verification record](#verification-records).
 4. **Sync fleet's content** once by hand, from fleet at the pins' commit: `fleet sync` writes the `AGENTS.md` blocks, the vendored `.claude/` files, the shim `tools/fleet` and `.fleet/version` (the release on line 1, and on line 2 the commit the pins name, which `tools/fleet` runs fleet at, so a moved tag can't change what runs). Put the empty markers in `AGENTS.md` first ([AGENTS.md blocks](#agentsmd-blocks)); from then on `sync.yml` opens the sync pull requests.
 
@@ -18,8 +18,8 @@ The snippets name the release as `vX.Y.Z`: every merge to fleet's `main` is a re
    ```
 
 5. **Point `.claude/settings.json`** at the vendored hook and declare fleet's marketplace at the same tag ([Claude Code plugin](#claude-code-plugin)), and add `.claude/hooks/fleet.conf`. Add `.github/agent-review/context.md` (and `invariants.md` with `second-review-paths`) for the reviews.
-6. **Create the labels** the workflows use: `safety-critical` and `security` (they make a pull request risky for the second review; `security` also marks the "Deep security scan due" issue), `manual` (the "Deep security scan due" issue) and `review-mining` (the "Repeated review findings" issue). An issue opened with a label that doesn't exist fails.
-7. **Add the secrets and variables**: `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (the reviews, as repository secrets or in an environment only the default branch can use: [The review secrets in an environment](#the-review-secrets-in-an-environment)), the variable `FLEET_BOT_APP_ID` and the secret `FLEET_BOT_PRIVATE_KEY` (the content sync's App), and optionally the variables `RUNS_ON`, `AGENT_REVIEW_BUDGET_USD` and `AGENT_REVIEW_MAX_TURNS`.
+6. **Create the labels** the workflows use: `safety-critical` and `security` (they make a pull request risky for the second review; `security` also marks the "Deep security scan due" issue), `manual` (the "Deep security scan due" issue), `review-mining` (the "Repeated review findings" issue) and, with the agent task caller, `agent:start` (its start label). An issue opened with a label that doesn't exist fails.
+7. **Add the secrets and variables**: `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (the reviews and the agent task, as repository secrets or in an environment only the default branch can use: [The review secrets in an environment](#the-review-secrets-in-an-environment)), the variable `FLEET_BOT_APP_ID` and the secret `FLEET_BOT_PRIVATE_KEY` (the content sync's App), and optionally the variables `RUNS_ON`, `AGENT_REVIEW_BUDGET_USD` and `AGENT_REVIEW_MAX_TURNS`.
 8. **Protect `main` with a ruleset** (Settings, Rules, Rulesets, a branch ruleset targeting the default branch): require a pull request before merging, block force pushes and deletions, and require one status check, **Merge gate**, and nothing else. The gate already waits for every workflow, check run and status the pull request started, and for the required ones; requiring them again in the ruleset would keep a pull request whose path filters skip a workflow from ever merging. Don't allow bypass for bots: Dependabot's merges go through the gate.
 9. **Let Dependabot bump the pins**, in one group so every fleet workflow moves at once, a few days after a release:
 
@@ -329,6 +329,46 @@ jobs:
 | `fixture` | none | Self-test only: an issues event payload in fleet's checkout, read in place of the real event; implies `dry-run` |
 | `fleet-ref` | the workflow's own commit | The fleet ref to fetch the tool from (fleet's self-test only) |
 
+### Agent tasks
+
+`.github/workflows/agent-task.yml` (`workflow_call`) has an agent start work on an Agent task issue, a ticked row's or one the owner wrote, when the repository owner adds the start label (`agent:start` by default) to it while it is open; anyone else's label, or any other label, does nothing. The run removes the label (adding it again is a deliberate restart), comments its link on the issue, runs one Claude Code session (`anthropics/claude-code-action`, on the model the issue's Model section names, else `default-model`) with the issue as data and a read-only token, and opens one draft pull request from the agent's commits that references the issue. The agent can't push, merge, approve, mark ready, edit workflows or set labels; one runs per issue at a time, for at most `timeout-minutes`, on the caller's key. Opt-in: the caller is the switch. The rules, the security model and its limits are in [agent-task.md](agent-task.md).
+
+```yaml
+name: Agent task
+
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  agent:
+    permissions:
+      contents: write          # push the agent's branch
+      pull-requests: write     # open the draft pull request
+      issues: write            # remove the start label and comment the run's link
+    uses: AnthonyPluth/fleet/.github/workflows/agent-task.yml@<commit>   # vX.Y.Z
+    with:
+      default-model: sonnet
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+```
+
+| Input | Default | What |
+| --- | --- | --- |
+| `start-label` | `agent:start` | The label whose addition by the owner starts the agent |
+| `default-model` | `sonnet` | The model when the issue's Model section names none: `haiku`, `sonnet`, `opus` or a model id |
+| `timeout-minutes` | `60` | The most the agent job may run, in minutes |
+| `allowed-tools` | `git status`, `git diff`, `git log`, `git show`, `git add` and `git commit`, `make check`, `make test` | The commands the agent may run, as Claude Code allow rules, comma-separated; every other command is denied |
+| `setup` | none | A command run in the checkout before the agent starts, with no secret, such as `make setup` |
+| `dry-run` | `false` | Print the decision, the model and the prompt, and run no agent |
+| `fixture` | none | Self-test only: an issues event payload in fleet's checkout, read in place of the real event; implies `dry-run` |
+| `fleet-ref` | the workflow's own commit | The fleet ref to fetch the tool from (fleet's self-test only) |
+
+Secrets, both optional and passed by name: `ANTHROPIC_API_KEY` (wins when both are set) or `CLAUDE_CODE_OAUTH_TOKEN`; a run without either fails before the agent starts. Every run spends API usage on that key, or the subscription's usage limits.
+
 ## The `fleet` command
 
 `fleet_tools` is standard library only (Python 3.11 or newer), so a runner's system `python3` runs it from a checkout of fleet with nothing installed:
@@ -351,6 +391,7 @@ Each command finds the app's root as the nearest `pyproject.toml` up from the wo
 | `fleet review-mine --repo OWNER/NAME [--days 90] [--agents-md AGENTS.md] [--app-root DIR] [--summary FILE] [--stats LOOP-STATS.json] [--dry-run]` | The "Repeated review findings" issue, from the reviews' findings and outcomes records on the pull requests updated in the window (repeats, often dismissed, open at merge) and, where `DIR`'s `pyproject.toml` sets `[tool.fleet.verification]`, the verification gaps of the pull requests merged in it, and with `[tool.fleet.verification.gap-issues]` one issue per gap that keeps coming back, run by `review-mining.yml` ([review-mining.md](review-mining.md)); with `--stats`, a "Loop health" section at the top beside last run's numbers; `--dry-run` prints the issue and the gap issues it would open instead of posting them. | 0, 1 a failing `gh api`, or (after the report is written) a gap issue that failed to open or `gap-issues` settings that don't parse, 2 usage |
 | `fleet loop-stats --repo OWNER/NAME --json OUT.json --markdown OUT.md [--days 30] [--app-root DIR]` | Loop health over the window: the merged pull requests' reviews and what became of their findings, their verification records and the paths no guide covers (where `DIR` sets `[tool.fleet.verification]`), the report's rows and the issues opened from them, the harness changes on the default branch, `.fleet/version` and an open `fleet/sync` pull request, as schema 1 JSON and Markdown; a part it can't read is `null` and named, never zero ([loop-stats.md](loop-stats.md)). | 0 (also with parts not read), 1 the files can't be written, 2 usage |
 | `fleet mining-tasks --event PATH [--repo OWNER/NAME] [--dry-run]` | From an `issues` `edited` event of the "Repeated review findings" report by the owner, one Agent task issue per row of the current report that is ticked and not yet linked (at most 20 per run) (none when a `mined-from` marker for the row exists), and the ` → #N` written back on the row, run by `mining-tasks.yml` ([review-mining.md](review-mining.md#ticked-rows-become-agent-tasks)). | 0 (also when there is nothing to do), 1 a failing `gh api`, 2 an unreadable event or no repository |
+| `fleet agent-task plan --event PATH --run-id N [--repo OWNER/NAME] [--start-label L] [--default-model M] [--run-url URL] [--plan-dir DIR] [--output FILE] [--dry-run]` and `fleet agent-task publish --event PATH --root DIR --bundle FILE --base SHA --branch B --model M [--result FILE] [--repo OWNER/NAME] [--run-url URL] [--summary FILE] [--output FILE] [--dry-run]` | `plan`: from an `issues` `labeled` event, whether the owner's start label starts an agent (and, outside a dry run, whether the issue is still open and labelled), the model, the branch and the prompt as outputs, the issue as data in `DIR/issue.md`, and the label removed and the run's link commented. `publish`: the agent's commits from a git bundle, refused when they don't descend from `SHA` or touch `.github/workflows/` or `.agent-task/`, pushed to `B` and opened as a draft pull request. Run by `agent-task.yml` ([agent-task.md](agent-task.md)). | 0 (also when there is nothing to do), 1 a failing `gh api` or `git`, a refused change or nothing committed, 2 usage |
 | `fleet verification show (--pr N \| --body-file PATH) [--json]` | The verification record in a pull request's description ([Verification records](#verification-records)): from pull request N in the current repository (`gh api repos/{owner}/{repo}/pulls/N --jq .body`) or a file (`-` is stdin). Text has mentions and HTML comments defused; `--json` prints `{"pr": N or null, "dimensions": [{"dimension", "status", "how", "evidence"}]}` with the cells as data. | 0, 1 a record that doesn't parse (the line and the rule), a failing `gh` or an unreadable file, 2 usage |
 | `fleet sync-plan [--root APP] [--changelog CHANGELOG.md --body FILE]` | The content sync's plan from the workflow pins and `.fleet/version` (`action=none\|sync\|migration`, `pin`, `title`, …), and the pull request's or issue's body from fleet's CHANGELOG at the pin (`CHANGELOG.md`'s sections up to 4.0.0 and the later releases' notes beside it, `changelog.d/released/X.Y.Z.md`, newest first, after them the changelog fragments the pin's tag adds to the content's when its clone holds both), run by `sync.yml` ([Content sync](#content-sync-two-pins-two-bots)). | 0, 1 pins that disagree or another state it can't act on, 2 no app root |
 

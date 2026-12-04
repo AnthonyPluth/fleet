@@ -1,0 +1,35 @@
+{
+  "action": "labeled",
+  "label": {
+    "name": "bug"
+  },
+  "issue": {
+    "number": 70,
+    "title": "Check for \"Failure paths\"",
+    "state": "open",
+    "body": "## Context\n\nA row of the \"Repeated findings\" table of the \"Repeated review findings\" report, [#60](https://github.com/example/app/issues/60), that the owner ticked:\n\n- **Kind**: **Failure paths**\n- **Proposed check**: a test of what the user sees on the failing path\n\n## Scope\n\nThe row's proposal: a test of what the user sees on the failing path\n\n## Out of scope\n\nThe report itself and its other rows; anything the proposal above doesn't name.\n\n## Acceptance criteria\n\n- [ ] The check, guidance or fake named in Scope exists and a test shows it catches the case.\n- [ ] `make check` passes.\n\n## Tests\n\nA test that fails before the change, on a case like the ones this row counts.\n\n## Depends on\n\nNothing.\n\n## Model\n\nOpus.\n\nOpened by fleet's mining-tasks.yml from a ticked row of #60; the owner edits this issue before an agent picks it up.\n<!-- mined-from row:repeated:failure-paths -->\n",
+    "user": {
+      "login": "github-actions[bot]",
+      "type": "Bot"
+    },
+    "labels": [
+      {
+        "name": "review-mining"
+      },
+      {
+        "name": "bug"
+      }
+    ],
+    "html_url": "https://github.com/example/app/issues/70"
+  },
+  "repository": {
+    "full_name": "example/app",
+    "default_branch": "main",
+    "owner": {
+      "login": "example"
+    }
+  },
+  "sender": {
+    "login": "example"
+  }
+}

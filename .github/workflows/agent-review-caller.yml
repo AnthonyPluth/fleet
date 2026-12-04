@@ -30,6 +30,7 @@ jobs:
       second-review-always: |
         .github/workflows/agent-review.yml
         .github/workflows/agent-review-caller.yml
+        .github/workflows/agent-task.yml
         .github/workflows/cancel-on-close.yml
         .github/workflows/checks.yml
         .github/workflows/deep-scan-due.yml

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fleet_tools import (
     agent_review,
+    agent_task,
     coverage_floor,
     drift,
     identity,
@@ -60,6 +61,7 @@ register("screenshot-diff", Command(screenshot_diff.HELP, screenshot_diff.config
 register("review-outcomes", Command(review_outcomes.HELP, review_outcomes.configure, review_outcomes.run))
 register("review-mine", Command(review_mine.HELP, review_mine.configure, review_mine.run))
 register("mining-tasks", Command(mining_tasks.HELP, mining_tasks.configure, mining_tasks.run))
+register("agent-task", Command(agent_task.HELP, agent_task.configure, agent_task.run))
 register("loop-stats", Command(loop_stats.HELP, loop_stats.configure, loop_stats.run))
 register("verification", Command(verification.HELP, verification.configure, verification.run))
 register("release", Command(release.HELP, release.configure, release.run))
