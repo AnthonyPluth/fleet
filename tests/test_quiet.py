@@ -251,8 +251,8 @@ class RunTest(unittest.TestCase):
         self.assertEqual(list(self.tmp.iterdir()), [])
 
     def test_a_failing_command_prints_why_saves_everything_and_exits_with_its_code(self) -> None:
-        script = ("import sys\nprint('collecting')\nprint('app/bad.py:2: error: bad  [misc]')\n"
-                  "print('Found 1 error in 1 file (checked 3 source files)', file=sys.stderr)\nsys.exit(3)")
+        script = ("import sys\nprint('collecting')\nprint('app/bad.py:2: error: bad  [misc]', flush=True)\n"
+                  "print('Found 1 error in 1 file (checked 3 source files)', file=sys.stderr, flush=True)\nsys.exit(3)")
         code, out = self.run_quiet("--", sys.executable, "-c", script)
         self.assertEqual(code, 3)
         lines = out.splitlines()
@@ -263,6 +263,13 @@ class RunTest(unittest.TestCase):
         self.assertEqual(saved.parent, self.tmp)
         self.assertEqual(saved.read_text(encoding="utf-8").splitlines()[0], "collecting")
         self.assertEqual(len(lines), 4)
+
+    def test_stdout_and_stderr_share_one_pipe_in_the_order_they_were_written(self) -> None:
+        script = ("import sys\nfor n in range(20):\n    stream = sys.stderr if n % 2 else sys.stdout\n"
+                  "    print(f'app/m{n}.py:1: error: bad  [misc]', file=stream, flush=True)\nsys.exit(1)")
+        code, out = self.run_quiet("--", sys.executable, "-c", script)
+        self.assertEqual(code, 1)
+        self.assertEqual(out.splitlines()[1:21], [f"app/m{n}.py:1: error: bad  [misc]" for n in range(20)])
 
     def test_max_lines_caps_the_failure_output(self) -> None:
         script = "import sys\nfor n in range(50): print(f'app/m{n}.py:1: error: bad  [misc]')\nsys.exit(1)"
