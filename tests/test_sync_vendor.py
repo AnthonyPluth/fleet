@@ -163,6 +163,37 @@ class Plugin(unittest.TestCase):
         self.assertIn("the `fleet-review-guidance` skill's \"After resolving a thread\"", adopting)
         self.assertIn("its agent review caller's `merge-gate-workflow` names (`merge-gate.yml` by default)", adopting)
 
+    def test_the_dev_agent_leaves_its_model_and_tools_to_the_caller(self) -> None:
+        text = (PLUGIN / "agents/fleet-dev.md").read_text(encoding="utf-8")
+        front = agents_md.FRONT_MATTER.match(text)
+        assert front
+        fields = dict(line.split(": ", 1) for line in front.group("fields").splitlines())
+        self.assertEqual(set(fields), {"name", "description"})
+        self.assertEqual(fields["name"], "fleet-dev")
+        for phrase in ("Read `AGENTS.md` whole, then `CLAUDE.md`", "freshly fetched", "`.claude/worktrees/`",
+                       "`tools/fleet quiet -- <command>`", "`tools/fleet prepush`", "`Removes-Test:`", "`Skips-Test:`",
+                       "word for word", "as a draft", "`.github/pull_request_template.md`", "`fleet-pr-watch`",
+                       "Under 200 words", "Never merge, approve or force-push"):
+            self.assertIn(phrase, text)
+
+    def test_the_watch_skill_stays_small_and_carries_the_watcher_rules(self) -> None:
+        skill = PLUGIN / "skills/pr-watch"
+        text = (skill / "SKILL.md").read_text(encoding="utf-8")
+        self.assertLess(len(text.encode("utf-8")), 5500, "move detail into the skill's references/")
+        watcher = text.split("\n## Watcher\n", 1)[1]
+        for phrase in ("`subscribe_pr_activity`", "Quiet by default", "`tools/fleet ci-why <number>`",
+                       "`tools/fleet prepush`", "`fleet-review-guidance`", "`tools/fleet pr-answer <number>`",
+                       "**Never** merge, approve, force-push", "`send_message`", "once each", "It merged, or closed",
+                       "It needs a person", "three attempts", "[references/by-hand.md](references/by-hand.md)"):
+            self.assertIn(phrase, watcher)
+        for phrase in ("Don't call `subscribe_pr_activity` yourself", "`create_session`", "hasn't been run end to end",
+                       "## Fallback", "[references/child-session.md](references/child-session.md)"):
+            self.assertIn(phrase, text.split("\n## Watcher\n", 1)[0])
+        child = (skill / "references/child-session.md").read_text(encoding="utf-8")
+        for phrase in ("`get_session` with no arguments", "`source_revision`", "`outcome_branch`", "`CLAUDE.md`",
+                       "never `plan`", "load the fleet-pr-watch skill and follow its Watcher section"):
+            self.assertIn(phrase, child)
+
     def test_the_reviewer_runs_the_first_reviews_prompt_read_only(self) -> None:
         text = (PLUGIN / "agents/fleet-reviewer.md").read_text(encoding="utf-8")
         front = agents_md.FRONT_MATTER.match(text)
@@ -189,12 +220,13 @@ class Shipped(unittest.TestCase):
     def test_every_listed_file_is_vendored(self) -> None:
         targets = set(shipped())
         expected = {Path(".claude/skills", f"fleet-{name}", "SKILL.md") for name in skill_names()}
-        expected |= {Path(".claude/agents/fleet-reviewer.md"), Path(".claude/hooks/fleet-session-start.sh"),
-                     Path("tools/fleet")}
-        self.assertLessEqual(expected, targets)
-        self.assertEqual({target for target in targets if not target.as_posix().startswith(".claude/skills/")},
-                         {Path(".claude/agents/fleet-reviewer.md"), Path(".claude/hooks/fleet-session-start.sh"),
-                          Path("tools/fleet")})
+        others = {Path(".claude/agents/fleet-reviewer.md"), Path(".claude/agents/fleet-dev.md"),
+                  Path(".claude/hooks/fleet-session-start.sh"), Path("tools/fleet")}
+        self.assertLessEqual(expected | others, targets)
+        self.assertEqual({target for target in targets if not target.as_posix().startswith(".claude/skills/")}, others)
+        self.assertEqual({target for target in targets if "/references/" in target.as_posix()},
+                         {Path(".claude/skills/fleet-pr-watch/references/child-session.md"),
+                          Path(".claude/skills/fleet-pr-watch/references/by-hand.md")})
         self.assertEqual({vendored.target for vendored in shipped().values() if vendored.executable},
                          {Path(".claude/hooks/fleet-session-start.sh"), Path("tools/fleet")})
 

@@ -5,7 +5,7 @@ import time
 import unittest
 from pathlib import Path
 
-from consumers import RUNWAY, WAYPOINT, copy, temporary, write
+from consumers import FIXTURE_COMMIT, RUNWAY, WAYPOINT, copy, temporary, write
 
 ROOT = Path(__file__).resolve().parent.parent
 HOOK = ROOT / "plugins/fleet/hooks/session-start.sh"
@@ -72,6 +72,14 @@ test -f "$STATE/apt-$2"
 log apt-get "$@"
 if [ -f "$STATE/apt-fails" ]; then exit 100; fi
 for package in "$@"; do touch "$STATE/apt-$package"; done
+""",
+    "uvx": """
+log uvx "$@"
+if [ "$4 $5" = "prepush --help" ] && [ ! -f "$STATE/prepush" ]; then
+  echo "fleet: error: argument command: invalid choice: 'prepush'" >&2
+  exit 2
+fi
+if [ "$4 $5" = "prepush --install-hook" ] && [ -f "$STATE/install-fails" ]; then exit 1; fi
 """,
     "sudo": """
 log sudo "$@"
@@ -213,6 +221,56 @@ class Config(unittest.TestCase):
         done, calls, _ = container.run()
         self.assertEqual([call.split()[-1] for call in calls if call.startswith("node ")], ["plain", "@scope/pkg"] * 2)
         self.assertIn("frontend/node_modules is still incomplete", done.stderr)
+
+
+FLEET = f"uvx --from git+https://github.com/AnthonyPluth/fleet@{FIXTURE_COMMIT} fleet"
+PROBE, INSTALL_HOOK = f"{FLEET} prepush --help", f"{FLEET} prepush --install-hook"
+
+
+class PrePush(unittest.TestCase):
+    def container(self, conf: str | None = 'APT_PACKAGES="libfaketime"\n', repository: bool = True,
+                  prepush: bool = True) -> Container:
+        root = copy(self, WAYPOINT, repository=repository)
+        if conf is None:
+            (root / ".claude/hooks/fleet.conf").unlink()
+        else:
+            write(root, ".claude/hooks/fleet.conf", conf)
+        container = Container(self, root, (*PRESENT, "uvx"))
+        if prepush:
+            (container.state / "prepush").touch()
+        return container
+
+    def test_the_hook_is_installed_after_the_toolchain_and_before_the_local_script(self) -> None:
+        container = self.container()
+        write(container.consumer, ".claude/hooks/session-start.local.sh", 'log() { echo "$*" >> "$LOG"; }\nlog local\n')
+        done, calls, _ = container.run()
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(calls, ["dpkg -s libfaketime", "apt-get install -y --no-install-recommends libfaketime", PROBE,
+                                 INSTALL_HOOK, "local"])
+
+    def test_a_fleet_from_before_prepush_is_skipped_quietly(self) -> None:
+        done, calls, _ = self.container(prepush=False).run()
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(calls[-1], PROBE)
+        self.assertNotIn(INSTALL_HOOK, calls)
+
+    def test_a_failed_install_only_warns(self) -> None:
+        container = self.container()
+        (container.state / "install-fails").touch()
+        done, calls, _ = container.run()
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(calls[-1], INSTALL_HOOK)
+        self.assertIn("session-start: tools/fleet prepush --install-hook failed", done.stderr)
+
+    def test_nothing_without_a_cloud_session_a_fleet_conf_a_checkout_or_the_shim(self) -> None:
+        self.assertEqual(self.container().run(remote=False)[1], [])
+        self.assertEqual(self.container(conf=None).run()[1], [])
+        self.assertNotIn(PROBE, self.container(repository=False).run()[1])
+        container = self.container()
+        (container.consumer / "tools/fleet").unlink()
+        done, calls, _ = container.run()
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertNotIn(PROBE, calls)
 
 
 class Source(unittest.TestCase):

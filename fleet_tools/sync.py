@@ -7,7 +7,8 @@ from fleet_tools import agents_md, config, drift, identity, marketplace, release
 
 HELP = ("sync fleet's content into the consumer at this fleet's commit: AGENTS.md's fleet blocks (replaced, or "
         "inserted under their heading; nothing outside the markers changes), the vendored plugin files (.claude/skills/"
-        "fleet-*, .claude/agents/fleet-reviewer.md, .claude/hooks/fleet-session-start.sh, tools/fleet), the ref of fleet's "
+        "fleet-*, .claude/agents/fleet-reviewer.md, .claude/agents/fleet-dev.md, .claude/hooks/fleet-session-start.sh, "
+        "tools/fleet), the ref of fleet's "
         "marketplace in .claude/settings.json (when it declares one) and .fleet/version "
         "(the version, and the commit its tag points at, which tools/fleet runs fleet at: taken from the workflow pins at "
         "that version, else from `git ls-remote` of the tag, or given as --commit). That commit must be this fleet's "

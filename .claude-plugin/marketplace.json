@@ -4,13 +4,13 @@
     "name": "fleet"
   },
   "metadata": {
-    "description": "fleet's Claude Code plugin: the shared skills, the fleet-reviewer agent and the session-start hook. Apps declare this marketplace pinned to a tag and vendor the plugin with `fleet sync`; they don't enable it."
+    "description": "fleet's Claude Code plugin: the shared skills, the fleet-reviewer and fleet-dev agents and the session-start hook. Apps declare this marketplace pinned to a tag and vendor the plugin with `fleet sync`; they don't enable it."
   },
   "plugins": [
     {
       "name": "fleet",
       "source": "./plugins/fleet",
-      "description": "Shared agent skills (fix-with-checks, design-signoff, agent-task, review-guidance, verify-change, verification-guide, verification-loop), the fleet-reviewer agent and the session-start hook."
+      "description": "Shared agent skills (fix-with-checks, design-signoff, agent-task, review-guidance, verify-change, verification-guide, verification-loop, pr-watch), the fleet-reviewer and fleet-dev agents and the session-start hook."
     }
   ]
 }

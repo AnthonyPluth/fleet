@@ -8,6 +8,7 @@ from fleet_tools import agents_md, identity
 SKILLS = Path("plugins/fleet/skills")
 FILES = {
     Path("plugins/fleet/agents/fleet-reviewer.md"): Path(".claude/agents/fleet-reviewer.md"),
+    Path("plugins/fleet/agents/fleet-dev.md"): Path(".claude/agents/fleet-dev.md"),
     Path("plugins/fleet/hooks/session-start.sh"): Path(".claude/hooks/fleet-session-start.sh"),
     Path("shim/fleet"): Path("tools/fleet"),
 }
