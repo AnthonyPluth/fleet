@@ -7,6 +7,7 @@ from pathlib import Path
 from fleet_tools import (
     agent_review,
     agent_task,
+    ci_why,
     coverage_floor,
     drift,
     identity,
@@ -14,6 +15,9 @@ from fleet_tools import (
     mining_tasks,
     next_version,
     no_comments,
+    pr_answer,
+    prepush,
+    quiet,
     release,
     review_mine,
     review_outcomes,
@@ -65,6 +69,10 @@ register("agent-task", Command(agent_task.HELP, agent_task.configure, agent_task
 register("loop-stats", Command(loop_stats.HELP, loop_stats.configure, loop_stats.run))
 register("verification", Command(verification.HELP, verification.configure, verification.run))
 register("release", Command(release.HELP, release.configure, release.run))
+register("quiet", Command(quiet.HELP, quiet.configure, quiet.run))
+register("prepush", Command(prepush.HELP, prepush.configure, prepush.run))
+register("ci-why", Command(ci_why.HELP, ci_why.configure, ci_why.run))
+register("pr-answer", Command(pr_answer.HELP, pr_answer.configure, pr_answer.run))
 
 
 class Version(argparse.Action):
