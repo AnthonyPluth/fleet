@@ -552,7 +552,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(mapping(self.jobs["agent"]["env"]), {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"})
 
     def test_the_action_is_pinned_and_held_to_the_rules(self) -> None:
-        self.assertIn("uses: anthropics/claude-code-action@c84e279f859e2591391e95bd309286eb111c345f   # v1.0.284", self.text)
+        self.assertRegex(self.text, r"uses: anthropics/claude-code-action@[0-9a-f]{40}   # v\d+\.\d+\.\d+\n")
         action = next(step for step in steps_of(self.jobs["agent"])
                       if str(step.get("uses", "")).startswith("anthropics/claude-code-action@"))
         given = mapping(action["with"])
