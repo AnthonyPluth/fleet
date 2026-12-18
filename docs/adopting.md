@@ -430,6 +430,14 @@ skills = ".claude/skills"
 feature-maps = ["tools/user_feature_map.py"]
 extra-checks = "tools.app_checks:CHECKS"
 
+[tool.fleet.prepush]
+commands = [
+  "poetry run ruff check .",
+  "poetry run mypy",
+  "poetry run lint-imports",
+  "cd frontend && npm run lint",
+]
+
 [tool.fleet.screenshots]
 dir = "docs/src/assets/screenshots/"
 names = "pages"
@@ -442,16 +450,14 @@ command = "make --no-print-directory -s verify-skill-print"
 fix = "make verify-skill"
 
 [tool.fleet.no-comments]
-paths = ["waypoint", "tests", "tools", "frontend/src"]
-
-[tool.fleet.verification]
-required = false
-guides = "docs/verification"
+paths = ["waypoint", "tests", "tools", "frontend/src", "frontend/demo", "docs/src", "run.py", ".semgrep"]
 
 [tool.fleet.coverage]
 overall = 85
 modules = { "waypoint/domain/" = 90, "waypoint/providers/" = 90, "waypoint/server/api/" = 90 }
 ```
+
+Waypoint sets no `[tool.fleet.verification]`, so neither the verification check nor the verification guides run there; the table below describes it for an app that does ([Verification records](#verification-records), [Verification guides](#verification-guides)).
 
 | Key | Check | Meaning |
 | --- | --- | --- |
@@ -680,12 +686,15 @@ The hook acts only in a cloud session (`CLAUDE_CODE_REMOTE=true`) and only on wh
 `.claude/hooks/session-start.local.sh`, when present, is sourced last with the configuration set, for the app's own steps (`npx playwright install`, say). What each app sets:
 
 ```sh
-# Waypoint
+# Waypoint: PostgreSQL too, which its tests run on
+PYTHON_VERSION=3.14
+FRONTEND_DIRS="frontend"
+APT_PACKAGES="libfaketime postgresql"
+
+# Runway: no PostgreSQL, and the completeness check its own hook ran
 PYTHON_VERSION=3.14
 FRONTEND_DIRS="frontend"
 APT_PACKAGES="libfaketime"
-
-# Runway: the same, plus the completeness check its own hook ran
 NODE_CHECK="esrap/types/public.d.ts eslint-plugin-svelte"
 ```
 
@@ -1113,7 +1122,7 @@ jobs:
 
 Waypoint passes `image: waypoint`, `smoke-env: WAYPOINT_ALLOW_NO_AUTH=1` and, on both calls, its runner as `"runs-on": ${{ vars.RUNS_ON != '' && ... || '"ubuntu-latest"' }}` (the expression its `fleet-checks` job passes, the key quoted for the same reason). An app that needs a database to start (Waypoint requires PostgreSQL) adds `smoke-postgres: postgres:16` and puts `DATABASE_URL=postgresql://smoke:smoke@smoke-db:5432/smoke` in `smoke-env`; fleet doesn't know the app's variable names, and the credentials are throwaway ones for a database that lives only for the start check. Fleet doesn't require image references to be digest-pinned (the apps' own images are tags), so `postgres:16@sha256:<digest>` is accepted for a caller that wants the pin.
 
-A second image (`second-image`, with its own `second-dockerfile`, built from the same `context`) goes through the same jobs as the first, at the same version and under one release: the build builds it for this runner and for Intel/AMD and ARM into a build cache of its own (scope: its name; the first image's cache stays where it was), the publish pushes it with the same tags before the release is tagged, so a failed push never leaves a release with one of its images missing, and the cleanup deletes its package's untagged versions too. Pass `second-image` and `second-dockerfile` on both calls, like `image`. A publish that failed part way, for example after the first image's push, is fixed by re-running the workflow, which pushes both images again with the same tags before the release; until then the first image's floating tags (`:latest`, `:1.2`, `:1`) point at the new version and the second image's still at the previous one. With `second-smoke-command`, the build checks it by running that command as its entrypoint (one argument per line, so no line reaches `docker run` as an option) in a container with every capability dropped and no new privileges, under `second-smoke-seccomp` and with `second-smoke-shm-size` if given; the command must exit 0. Without it, the second image is built but not started. With `compose-file`, the build also runs `docker compose config --quiet` on the Compose file, with `compose-env`'s variables added to the job's environment (which it keeps; Compose also reads a `.env` beside the file), so the build fails if the file doesn't parse or a required variable (`${VAR:?}`) is unset; an unset plain `${VAR}` only warns. Calling the workflow once per image doesn't do the same: each publish call tags the release after its own push only, so a release can exist before the other image is pushed (and the other call then fails to create it again), the second image's start check would ask it `/healthz`, and the two builds would overwrite each other's cache. Darkroom, which builds and checks pull requests too (its build call has no `if:`) and whose tests run in its `ci.yml`, calls it this way:
+A second image (`second-image`, with its own `second-dockerfile`, built from the same `context`) goes through the same jobs as the first, at the same version and under one release: the build builds it for this runner and for Intel/AMD and ARM into a build cache of its own (scope: its name; the first image's cache stays where it was), the publish pushes it with the same tags before the release is tagged, so a failed push never leaves a release with one of its images missing, and the cleanup deletes its package's untagged versions too. Pass `second-image` and `second-dockerfile` on both calls, like `image`. A publish that failed part way, for example after the first image's push, is fixed by re-running the workflow, which pushes both images again with the same tags before the release; until then the first image's floating tags (`:latest`, `:1.2`, `:1`) point at the new version and the second image's still at the previous one. With `second-smoke-command`, the build checks it by running that command as its entrypoint (one argument per line, so no line reaches `docker run` as an option) in a container with every capability dropped and no new privileges, under `second-smoke-seccomp` and with `second-smoke-shm-size` if given; the command must exit 0. Without it, the second image is built but not started. With `compose-file`, the build also runs `docker compose config --quiet` on the Compose file, with `compose-env`'s variables added to the job's environment (which it keeps; Compose also reads a `.env` beside the file), so the build fails if the file doesn't parse or a required variable (`${VAR:?}`) is unset; an unset plain `${VAR}` only warns. Calling the workflow once per image doesn't do the same: each publish call tags the release after its own push only, so a release can exist before the other image is pushed (and the other call then fails to create it again), the second image's start check would ask it `/healthz`, and the two builds would overwrite each other's cache. No app passes a second image now: the inputs came in for Darkroom's browser image (#109), and Darkroom has since gone to one container (Darkroom #327), which it builds and checks in its own `docker.yml`, without this workflow. An app with a second image (a worker, say) that builds and checks pull requests too (its build call has no `if:`), and whose tests run in its `ci.yml`, calls it this way:
 
 ```yaml
 jobs:
@@ -1123,17 +1132,17 @@ jobs:
       packages: write
     uses: AnthonyPluth/fleet/.github/workflows/docker.yml@<commit>   # vX.Y.Z
     with:
-      image: darkroom
+      image: app
       smoke-port: 8000
-      second-image: darkroom-browser
-      second-dockerfile: Dockerfile.browser
+      second-image: app-worker
+      second-dockerfile: Dockerfile.worker
       second-smoke-command: |
         bash
         /app/smoke.sh
-      second-smoke-seccomp: deploy/browser/seccomp.json
+      second-smoke-seccomp: deploy/worker/seccomp.json
       second-smoke-shm-size: 1g
       compose-file: docker-compose.yml
-      compose-env: PHOTOS_ROOT=/tmp/photos
+      compose-env: DATA_DIR=/tmp/data
 
   publish:
     needs: [build]
@@ -1143,9 +1152,9 @@ jobs:
       packages: write
     uses: AnthonyPluth/fleet/.github/workflows/docker.yml@<commit>   # vX.Y.Z
     with:
-      image: darkroom
-      second-image: darkroom-browser
-      second-dockerfile: Dockerfile.browser
+      image: app
+      second-image: app-worker
+      second-dockerfile: Dockerfile.worker
       publish: true
       version: ${{ needs.build.outputs.version }}
       new: ${{ needs.build.outputs.new }}
@@ -1162,7 +1171,7 @@ jobs:
 | `smoke-port` | `8765` | The port the image listens on; the start check maps it to 8765 on the runner and asks it `/healthz` |
 | `smoke-env` | none | The start check's container environment, one `NAME=value` per line; not for secrets |
 | `smoke-postgres` | none | A Postgres image reference (`postgres:16`, or `postgres:16@sha256:<digest>` to pin it) the start check runs for the app on a private Docker network, as host `smoke-db` with user, password and database all `smoke` (tmpfs data, fsync off; the check waits for `pg_isready`), so `smoke-env` can pass `DATABASE_URL=postgresql://smoke:smoke@smoke-db:5432/smoke`; the database and the network are removed afterwards. Only the first image's check uses it. None starts no database |
-| `second-image` | none | A second image's name (`darkroom-browser`), lowercase and not `image`'s; built, pushed and cleaned up with the first. On both calls |
+| `second-image` | none | A second image's name (`app-worker`), lowercase and not `image`'s; built, pushed and cleaned up with the first. On both calls |
 | `second-dockerfile` | none | With `second-image`, its Dockerfile (required with it). On both calls |
 | `second-smoke-command` | none | With `second-image`, the command that checks it, one argument per line, run as its entrypoint with every capability dropped and no new privileges; none builds it without starting it |
 | `second-smoke-seccomp` | none | With `second-smoke-command`, a seccomp profile in the repository (a `.json` path); none for Docker's default |
@@ -1176,7 +1185,7 @@ jobs:
 
 The build's outputs, `version`, `new`, `newest` and `skip`, are `fleet next-version`'s; all four are empty on a pull request.
 
-Moving to it, Runway and Waypoint delete from their `docker.yml` the `build`, `publish` and `cleanup` jobs (about 155 lines, among them the `setup-uv` step, which only the shim needed) and add the two calls above (about 30 lines); `changes`, `test`, `web`, `feature-map` and `fleet-checks`, the triggers, the concurrency group and the header stay. What changes for them: the check runs are named `build / Build`, `publish / Publish` and `publish / Cleanup` (the merge gate counts workflows, not job names, so nothing to change there); Runway's jobs gain the timeouts Waypoint's had (45, 30 and 10 minutes); `fleet next-version` runs from the pin rather than `.fleet/version` (the two are the same release once the content sync has merged). Darkroom deletes its `build` and `publish` jobs for the two calls above; its triggers, name and concurrency group stay. What changes for it, beyond the check run names and the pin: both images are built for Intel/AMD and ARM in the build (into the cache) rather than in the publish; each gets the `VERSION` build argument, which its Dockerfiles don't declare (BuildKit warns and builds as before); the browser image's check runs `bash /app/smoke.sh` in the same sandbox as before (every capability dropped, no new privileges, its seccomp profile, a 1g `/dev/shm`); and the untagged versions of both packages are deleted after each publish, which it didn't do before (`cleanup: false` keeps them).
+Moving to it, Runway and Waypoint delete from their `docker.yml` the `build`, `publish` and `cleanup` jobs (about 155 lines, among them the `setup-uv` step, which only the shim needed) and add the two calls above (about 30 lines); `changes`, `test`, `web`, `feature-map` and `fleet-checks`, the triggers, the concurrency group and the header stay. What changes for them: the check runs are named `build / Build`, `publish / Publish` and `publish / Cleanup` (the merge gate counts workflows, not job names, so nothing to change there); Runway's jobs gain the timeouts Waypoint's had (45, 30 and 10 minutes); `fleet next-version` runs from the pin rather than `.fleet/version` (the two are the same release once the content sync has merged).
 
 ## Tidy releases
 
