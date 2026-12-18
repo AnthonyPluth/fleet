@@ -3,6 +3,7 @@ heading: Git and PRs
 ---
 - Work on the branch you were given; never push to `main`.
 - Keep commits focused, with a clear message. An agent's commit ends with a `Co-Authored-By: Claude <Model> <version> <noreply@anthropic.com>` trailer naming the model that wrote it (checked on every pull request).
+- Add or update tests with the change. Don't skip, disable or delete a test to get CI passing; when one really goes, a `Removes-Test:` or `Skips-Test:` trailer says why (checked).
 - Before pushing to a pull request, run `make check`.
 - Run `tools/fleet prepush` before every push, where the repository has it. Hand an open pull request's watch to a small session (the `fleet-pr-watch` skill), and implementation to the `fleet-dev` agent with a brief that is only the task.
 - Open a pull request for every change, once it's pushed, as a draft, and summarize what changed and why. Keep the description short and professional: a few bullets on the change and how it was tested, not an essay. Don't say who asked for it or reported it.

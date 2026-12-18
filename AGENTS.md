@@ -45,6 +45,7 @@ Instructions for AI coding agents working in fleet, the shared agent build safeg
 
 <!-- fleet:begin working-in-a-container -->
 - **Start the session in the repository.** The session-start hook (in `.claude/hooks/`) sets up the toolchain, Poetry's environment and the web app's packages, but only for a session whose project directory is this repository. A session started one level up has none of it: the system `python3` lacks the dependencies, and the tests fail on their imports.
+- **The hook is configured, not edited.** The session-start hook is fleet's and changes only in fleet (an app's vendored copy, `.claude/hooks/fleet-session-start.sh`, fails `fleet drift` once edited); what it sets up here is in `.claude/hooks/fleet.conf`, and anything more goes in `.claude/hooks/session-start.local.sh`.
 - **Run Python through `poetry run` or `make`** (`make test`, or `poetry run python -m unittest tests.test_x`), never the bare `python3`. `make setup` installs the dependencies by hand.
 - **Subagents make their own worktree** under `.claude/worktrees/` (ignored by `.gitignore`), from the session's checkout, and push from there. A session whose working directory isn't a git repository can't create one for them.
 - **Skills have two homes.** fleet's skills are under `.claude/skills/fleet-*` and are changed in fleet; the app's own are under `.claude/skills/`; skills go nowhere else (`fleet checks` checks it: `skill-homes`).
@@ -71,6 +72,7 @@ Review findings on agents' pull requests fall into the same few kinds: check you
 <!-- fleet:begin git-and-prs -->
 - Work on the branch you were given; never push to `main`.
 - Keep commits focused, with a clear message. An agent's commit ends with a `Co-Authored-By: Claude <Model> <version> <noreply@anthropic.com>` trailer naming the model that wrote it (checked on every pull request).
+- Add or update tests with the change. Don't skip, disable or delete a test to get CI passing; when one really goes, a `Removes-Test:` or `Skips-Test:` trailer says why (checked).
 - Before pushing to a pull request, run `make check`.
 - Run `tools/fleet prepush` before every push, where the repository has it. Hand an open pull request's watch to a small session (the `fleet-pr-watch` skill), and implementation to the `fleet-dev` agent with a brief that is only the task.
 - Open a pull request for every change, once it's pushed, as a draft, and summarize what changed and why. Keep the description short and professional: a few bullets on the change and how it was tested, not an essay. Don't say who asked for it or reported it.

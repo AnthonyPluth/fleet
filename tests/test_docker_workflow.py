@@ -613,7 +613,7 @@ class Docs(unittest.TestCase):
         self.assertNotIn("secrets", build)
         self.assertNotIn("secrets", publish)
 
-    def test_darkrooms_caller_passes_the_second_image_on_both_calls(self) -> None:
+    def test_a_second_image_s_caller_passes_it_on_both_calls(self) -> None:
         blocks = re.findall(r"```yaml\n(.*?)```", docs_section(), re.DOTALL)
         self.assertEqual(len(blocks), 2)
         caller: Any = self_check.parse(blocks[1].replace("@<commit>", "@" + "0" * 40))
@@ -628,7 +628,9 @@ class Docs(unittest.TestCase):
             for name in ("image", "second-image", "second-dockerfile"):
                 self.assertEqual(call["with"][name], build["with"][name])
         self.assertNotIn("if", build)
-        self.assertEqual(build["with"]["second-image"], "darkroom-browser")
+        self.assertEqual(build["with"]["second-image"], "app-worker")
+        for removed in ("darkroom-browser", "Dockerfile.browser", "image: darkroom"):
+            self.assertNotIn(removed, docs_section())
         self.assertEqual(build["with"]["compose-file"], "docker-compose.yml")
         self.assertIn("second-smoke-command: |\n        bash\n        /app/smoke.sh\n", blocks[1])
         self.assertEqual(publish["with"]["publish"], "true")

@@ -21,8 +21,9 @@ from consumers import (
     write,
 )
 
-from fleet_tools import agents_md, cli, identity, release
+from fleet_tools import agents_md, cli, identity, release, vendor
 from fleet_tools import sync as sync_command
+from fleet_tools.checks import tests_removed
 
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = FIXTURE_VERSION
@@ -120,6 +121,22 @@ class Sections(unittest.TestCase):
                        "it needs a finished review of the head commit itself", "a push without the comment leaves the gate waiting"):
             self.assertIn(phrase, body)
         self.assertNotIn("substantive", body)
+
+    def test_the_rules_every_app_repeated_are_block_items_that_name_what_holds_them(self) -> None:
+        container = SHIPPED["working-in-a-container"].body.splitlines()
+        hook = next(line for line in container if line.startswith("- **The hook is configured, not edited.**"))
+        self.assertEqual(container.index(hook), 1)
+        self.assertEqual(vendor.FILES[Path("plugins/fleet/hooks/session-start.sh")], Path(".claude/hooks/fleet-session-start.sh"))
+        for phrase in ("fleet's and changes only in fleet", "`.claude/hooks/fleet-session-start.sh`, fails `fleet drift` once edited",
+                       "`.claude/hooks/fleet.conf`", "`.claude/hooks/session-start.local.sh`"):
+            self.assertIn(phrase, hook)
+        tests = ("- Add or update tests with the change. Don't skip, disable or delete a test to get CI passing; when one really "
+                 "goes, a `Removes-Test:` or `Skips-Test:` trailer says why (checked).")
+        git = SHIPPED["git-and-prs"].body.splitlines()
+        self.assertEqual(git.index(tests), 2)
+        self.assertTrue(git[1].startswith("- Keep commits focused"))
+        self.assertIsNotNone(tests_removed.REMOVES.search("Removes-Test: test_x — why"))
+        self.assertIsNotNone(tests_removed.SKIPS.search("Skips-Test: test_x — why"))
 
     def test_nothing_app_specific_in_the_blocks(self) -> None:
         for section in SHIPPED.values():

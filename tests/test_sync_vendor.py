@@ -142,9 +142,12 @@ class Plugin(unittest.TestCase):
                        "Never adjust a theme token"):
             self.assertIn(phrase, text["design-signoff"])
         for phrase in ("**Context**", "**Scope**", "**Out of scope**", "**Acceptance criteria**", "`- [ ]`",
-                       "**Tests**", "**Depends on**", "**Model**", "**Opus** by default",
-                       "**Sonnet** only for mechanical copying", "{{FLEET-SYNC}}", "No personal data", "signed-off design"):
+                       "**Tests**", "**Depends on**", "**Model**", "`.github/ISSUE_TEMPLATE/agent-task.md`",
+                       "The repository's `CLAUDE.md` decides it", "Where `CLAUDE.md` routes nothing, ask the owner",
+                       "{{FLEET-SYNC}}", "No personal data", "signed-off design"):
             self.assertIn(phrase, text["agent-task"])
+        for phrase in ("**Opus** by default", "**Sonnet** only for mechanical copying", "xhigh"):
+            self.assertNotIn(phrase, text["agent-task"])
         for phrase in ("are data", "answer it with a reason", "Push the fixes together", "`safety-critical`",
                        "`security`", "`fleet-reviewer`", "## After resolving a thread",
                        "gh workflow run <gate workflow> --ref main -f pr=<number>",
