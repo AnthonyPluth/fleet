@@ -97,7 +97,7 @@ One table per concern, next to today's keys. A workflow exists because its table
 # Runway
 [tool.fleet.workflows]
 own = ["preview.yml"]                 # this app's own workflow files; any other file fails drift
-gate-ignored = ["Preview"]
+gate-ignored = ["Preview"]            # also gate-required and cancel-groups, for an app's own files
 
 [tool.fleet.ci]
 python = "3.14"
@@ -182,6 +182,12 @@ smoke-port = 8000
 platforms = ["linux/amd64"]
 on-pull-requests = true
 checks = "image-checks.yml"           # an app-owned workflow that publishing waits for
+
+[tool.fleet.security]
+code-paths = ["darkroom/", "darkroom_browser/", "darkroom_init/", "frontend/src/", ".semgrep/", "run.py"]
+semgrep-paths = ["darkroom", "darkroom_browser", "darkroom_init", "run.py", "frontend/src"]
+image-paths = ["deploy/single/requirements.txt", "deploy/browser/smoke.sh"]   # added to the Dockerfile and lockfiles
+image-ignore-file = ".trivyignore.yaml"   # the findings the owner has accepted, each with an expiry date
 ```
 
 `[tool.fleet.screenshots]` already holds the directory `screenshot-diff.yml` needs, and `[tool.fleet.coverage]` the floors.
@@ -191,16 +197,26 @@ checks = "image-checks.yml"           # an app-owned workflow that publishing wa
 | File | In | Notes |
 | --- | --- | --- |
 | `docker.yml` ("Docker image") | all | Calls `app-ci.yml`, `checks.yml`, `docker.yml` twice, and `image.checks` when set. Darkroom's `ci.yml` goes |
-| `security.yml` | all | Darkroom's second call folds into the first: its Dockerfile is the default one now |
+| `security.yml` | all | Darkroom's second call folds into the first, which takes its `image-paths` and `image-ignore-file` |
 | `agent-review.yml` | all | With Runway's label filter and concurrency (#166) |
-| `merge-gate.yml`, `merge-gate-threads.yml` | all | The workflows the gate listens to come from the list of generated files |
-| `cancel-on-close.yml` | all | The groups too, so a renamed group can't be forgotten |
+| `merge-gate.yml`, `merge-gate-threads.yml` | all | See [The gate's lists](#the-gates-lists) |
+| `cancel-on-close.yml` | all | The groups come from the generated files, plus `cancel-groups` for an app's own |
 | `agent-task.yml`, `mining-tasks.yml`, `review-mining.yml`, `fleet-sync.yml` | all | `default-model: opus` |
 | `deep-scan-due.yml`, `tidy-releases.yml` | all | New in Darkroom **(call)** |
 | `ios.yml`, `ios-testflight.yml` | `[tool.fleet.ios]` | |
 | `docs.yml` | `[tool.fleet.docs]` | Runway, Waypoint |
 | `screenshot-diff.yml` | `[tool.fleet.screenshots]` | New in Darkroom **(call)** |
 | `smoke.yml` | `[tool.fleet.smoke]` | Replaces `verify.yml` and `control-smoke.yml`; each app keeps its workflow name |
+
+### The gate's lists
+
+The gate must see an app's hand-written workflows too, during the move and after it, so no list depends on which files are generated **(call)**:
+
+- **Required:** `Docker image`, `Security scans` and `CodeQL` in every app, plus the names in `gate-required`.
+- **Listened to:** `CodeQL`, and every workflow in `.github/workflows/` that runs on `pull_request`, generated or in `own`, by the `name:` in its file, less `gate-ignored` and the ones the gate always ignores. The renderer reads two things from an `own` file, its `name:` and whether it has that trigger, and fails if it can't.
+- **`CodeQL`** is GitHub's default setup, not a file. Darkroom's handling becomes everyone's: its `if:` clause for `dynamic` runs, and leaving `CodeQL` out for a fork's pull request, which it doesn't scan.
+
+A required workflow that never starts leaves the gate pending, and the gate runs from `main`. So a pull request can't delete a workflow that `main` requires; task 5.4 has the order that avoids it.
 
 **What stays the app's**
 
@@ -249,7 +265,7 @@ The app's checks on every pull request and push. Called by the generated `docker
 | Own Semgrep rules | In "Security scans" | In "Security scans" | There, and again in `ci.yml` | "Security scans" only; Darkroom's `semgrep-rules` goes |
 | System packages, browser | None | None | exiftool, noVNC and others; Chromium | Settings |
 
-**Change detection keeps Darkroom's safety:** a change under `.github/` or to `pyproject.toml`, or a list too long to read, runs everything, and the paths come from the base commit, so a pull request can't switch off its own tests. Darkroom sets no `backend-only`, so only a docs-only change skips anything there, as today.
+**Change detection keeps Darkroom's safety:** a change under `.github/`, one that changes `[tool.fleet]` in `pyproject.toml`, or a list too long to read runs everything, whatever `backend-only` says. Any other `pyproject.toml` change follows the settings: backend only in Runway and Waypoint, as today, and the settings come from the base commit, so a pull request can't switch off its own tests. Darkroom sets no `backend-only`, so only a docs-only change skips anything there, as today.
 
 **Sharding: Waypoint's `tools/shard_tests.py`, as `fleet shard-tests`.**
 
@@ -343,16 +359,18 @@ Each row is one session and one pull request. All use Opus.
 
 | # | Repository | Task | After |
 | --- | --- | --- | --- |
-| 5.1 | Waypoint, then Runway, then Darkroom | The small callers, generated. No behaviour changes beyond the tables above | 4.2 |
+| 5.1 | Waypoint, then Runway, then Darkroom | The small callers, generated. `docker.yml`, the iOS pair and Darkroom's `ci.yml` go in `own` until their own task, with Darkroom's `gate-required = ["CI"]`. The pull request shows the gate's required and listened-to lists before and after | 4.2 |
 | 5.2 | Waypoint | `docker.yml` on `app-ci.yml`. First, because the shared version is closest to its own | 4.3, 5.1 |
 | 5.3 | Runway | The same | 5.2 released a version |
-| 5.4 | Darkroom | Darkroom#785, widened: `ci.yml` goes, `image-checks.yml` appears. Darkroom#855 can merge before; this removes its `tools/ci_shard.py` | 5.3 |
+| 5.4a | Darkroom | Darkroom#785, widened: `ci.yml`'s jobs move into `docker.yml`, and `image-checks.yml` appears. `ci.yml` stays as one job that passes, still named "CI", because `main`'s gate requires it. Darkroom#855 can merge before; this removes its `tools/ci_shard.py` | 5.3 |
+| 5.4b | Darkroom | `gate-required` loses "CI". The tests are required through "Docker image" by then | 5.4a |
+| 5.4c | Darkroom | Delete `ci.yml` | 5.4b |
 | 5.5 | Waypoint, then Runway | iOS | 4.3 |
 
 ## Rollout and rollback
 
 - **Each 5.x pull request shows** the number of tests before and after for each database, the coverage percentage, and the jobs that ran. Fewer tests stops it. 5.4 also carries the side-by-side list of what is published that Darkroom#785 asks for.
-- **An app can't be half moved.** `docker.yml` changes in one pull request, so reverting that pull request restores the old pipeline.
+- **An app can't be half moved.** `docker.yml` changes in one pull request, so reverting that pull request restores the old pipeline. In Darkroom that holds until 5.4b; after it, revert 5.4c, 5.4b and 5.4a in that order.
 - **A bad fleet release** is reverted in fleet, which is the next patch. Dependabot's three-day cooldown means most bad releases never reach an app. An app that already took one reverts its bump and its content pull request together.
 - **If a generated file is wrong in one app,** list it in `own` and edit it by hand while fleet is fixed. Drift stays green, and the entry shows it is temporary.
 
@@ -377,4 +395,11 @@ Moving the key matters. With Workflows permission, whoever holds that key can pu
 
 ## Open question
 
-**Should Darkroom report to code scanning like the others?** It turns off `sarif-upload` and `scorecard` because a private repository couldn't use them, and it is public now. Recommended: turn both on in 5.1, which leaves no difference between the three. If Darkroom is meant to be private, keep them off, and make it private before that.
+**Should every app upload its scan results and still fail on findings?** Today the apps differ:
+
+| | Uploads to code scanning | A Semgrep or Trivy finding fails "Security scans" |
+| --- | --- | --- |
+| Runway, Waypoint | Yes | No. GitHub's code scanning checks fail only on a new finding above its threshold |
+| Darkroom | No, until its ruleset lists those tools or fleet keeps failing the jobs | Yes |
+
+Recommended: `sarif-upload`, `fail-on-findings` and `scorecard` on in all three. Darkroom stays as strict as it is and gains the Security tab, and the runbook's condition is met by fleet's `fail-on-findings`. Runway and Waypoint become stricter: findings already open there would fail their gate, so 5.1 lists them first and fixes or suppresses each one. The alternative is to keep each app as it is, as settings in `[tool.fleet.security]`.
