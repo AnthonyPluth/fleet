@@ -4,12 +4,15 @@ import subprocess
 import unittest
 from typing import Any
 
+from test_checks_workflows import snippets
+
 from fleet_tools import agent_review as ar
 from fleet_tools import cli, self_check
 
 WORKFLOWS = cli.ROOT / ".github" / "workflows"
 REVIEW = WORKFLOWS / "agent-review.yml"
 CALLER = WORKFLOWS / "agent-review-caller.yml"
+GATE_CALLER = WORKFLOWS / "merge-gate-caller.yml"
 SELF_TEST = WORKFLOWS / "self-test.yml"
 LOCKED_CLAUDE = cli.ROOT / ".tools" / "claude-code" / "node_modules" / ".bin" / "claude"
 PR_CHECKOUT = "review/pr"
@@ -492,6 +495,53 @@ class CallerTest(unittest.TestCase):
         self.assertNotIn("first-review", inputs)
         self.assertEqual(job["permissions"], {"contents": "read", "pull-requests": "write", "statuses": "write", "actions": "write"})
         self.assertTrue((cli.ROOT / ".github" / "agent-review" / "context.md").is_file())
+
+    def test_the_review_starts_fleets_own_merge_gate(self) -> None:
+        job = mapping(mapping(mapping(self_check.parse(CALLER.read_text(encoding="utf-8")))["jobs"])["review"])
+        self.assertEqual(mapping(job["with"])["merge-gate-workflow"], GATE_CALLER.name)
+        dispatch = mapping(mapping(mapping(self_check.parse(GATE_CALLER.read_text(encoding="utf-8")))["on"])["workflow_dispatch"])
+        self.assertEqual(mapping(mapping(dispatch["inputs"])["pr"])["required"], "true")
+
+    def test_the_gate_requires_fleets_three_workflows_and_codex_and_merges_nothing(self) -> None:
+        text = GATE_CALLER.read_text(encoding="utf-8")
+        workflow = mapping(self_check.parse(text))
+        self.assertEqual(workflow["name"], "Merge gate")
+        self.assertEqual(mapping(mapping(workflow["on"])["workflow_run"])["workflows"], "[fleet CI, Release check, Self-test]")
+        self.assertIn("      required-workflows: |\n        fleet CI\n        Release check\n        Self-test\n", text)
+        inputs = mapping(mapping(mapping(workflow["jobs"])["gate"])["with"])
+        self.assertEqual((inputs["require-codex-review"], inputs["automerge-dependabot"]), ("true", "false"))
+        self.assertEqual(set(inputs), {"sha", "pr", "required-workflows", "require-codex-review", "automerge-dependabot"})
+
+    def test_the_gate_listens_to_every_pull_request_workflow_and_none_skips_one(self) -> None:
+        names = []
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            workflow = mapping(self_check.parse(path.read_text(encoding="utf-8")))
+            triggers = workflow["on"]
+            if isinstance(triggers, dict) and "pull_request" in triggers:
+                names.append(workflow["name"])
+                self.assertLessEqual(set(triggers["pull_request"] or {}), {"types"},
+                                     f"{path.name}: a filter that skips a pull request leaves the gate waiting for it")
+        gate = mapping(self_check.parse(GATE_CALLER.read_text(encoding="utf-8")))
+        listed = mapping(mapping(gate["on"])["workflow_run"])["workflows"]
+        self.assertEqual(sorted(names), sorted(listed.strip("[]").split(", ")))
+
+    def test_the_gate_is_the_documented_caller_but_for_the_local_path_and_its_inputs(self) -> None:
+        documented = next(text for _, text in snippets() if "/.github/workflows/merge-gate.yml@" in text)
+        ours, theirs = (mapping(self_check.parse(text)) for text in (GATE_CALLER.read_text(encoding="utf-8"), documented))
+        self.assertEqual({key: value for key, value in ours.items() if key not in ("on", "jobs")},
+                         {key: value for key, value in theirs.items() if key not in ("on", "jobs")})
+        for trigger in ("check_suite", "workflow_dispatch"):
+            self.assertEqual(mapping(ours["on"])[trigger], mapping(theirs["on"])[trigger], trigger)
+        self.assertEqual(mapping(mapping(ours["on"])["workflow_run"])["types"], "[completed]")
+        gate, example = (mapping(mapping(workflow["jobs"])["gate"]) for workflow in (ours, theirs))
+        self.assertEqual(gate["uses"], "./.github/workflows/merge-gate.yml")
+        self.assertEqual(gate["permissions"], example["permissions"])
+        for name in ("sha", "pr"):
+            self.assertEqual(mapping(gate["with"])[name], mapping(example["with"])[name], name)
+        conditions = [re.search(r"^    if: >-\n((?:      .*\n)+)", text, re.MULTILINE)
+                      for text in (GATE_CALLER.read_text(encoding="utf-8"), documented)]
+        assert conditions[0] and conditions[1]
+        self.assertEqual(conditions[0].group(1), conditions[1].group(1))
 
 
 class SelfTestTest(unittest.TestCase):

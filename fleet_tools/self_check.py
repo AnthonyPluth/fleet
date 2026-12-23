@@ -5,13 +5,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeAlias
 
-from fleet_tools import release
+from fleet_tools import agent_review, release
 
 HELP = ("check fleet's own conventions: no release stamp anywhere (no VERSION file, no FLEET_REF in a workflow, "
         f"plugin.json's and pyproject.toml's version the constant {release.UNVERSIONED}, the snippets in docs/ at the "
         f"placeholder {release.PLACEHOLDER}, fleet's own AGENTS.md blocks with no version in their markers and equal to "
         "agents-md/sections/), fleet's checkouts at the workflow's own commit behind their guard step, the self-test's "
-        "calls, the agent review's environment on its two review jobs only, the changelog (CHANGELOG.md frozen at "
+        "calls, the agent review's environment on its two review jobs only, fleet's callers with a write token among the "
+        "paths its second review always reads, the changelog (CHANGELOG.md frozen at "
         f"{release.FROZEN}, changelog.d/released/ at {release.FOLDED}, every fragment, changelog.d/<name>.md, parsing), "
         "and no doc or workflow naming an event Actions doesn't have")
 
@@ -29,6 +30,9 @@ OWN_COMMIT_JOB = "checks-own-commit"
 READS_FLEET_REF = re.compile(r"\benv\s*\.\s*FLEET_REF\b|\$\{?FLEET_REF\b")
 STAMP = "FLEET_REF"
 REVIEW_WORKFLOW = "agent-review.yml"
+REVIEW_CALLER = "agent-review-caller.yml"
+RISKY_CALLERS = (REVIEW_CALLER, "merge-gate-caller.yml", "merge-gate-threads-caller.yml")
+ALWAYS_RISKY_BLOCK = re.compile(r"^      second-review-always: \|\n((?:        .*\n)+)", re.MULTILINE)
 REVIEW_ENVIRONMENT_INPUT = "environment"
 REVIEW_ENVIRONMENT_JOBS = ("review", "second-review")
 REVIEW_ENVIRONMENT = "${{github.event.pull_request.head.repo.full_name==github.repository&&inputs.environment||''}}"
@@ -414,6 +418,8 @@ def check(root: Path) -> list[str]:
             continue
         trees[path.name] = workflow
         errors.extend(check_stamps(name, where))
+        if path.name == REVIEW_CALLER:
+            errors.extend(check_risky_callers(source))
         if not is_reusable(workflow) or not isinstance(workflow, dict):
             continue
         errors.extend(check_fleet_checkouts(name, workflow))
@@ -525,6 +531,15 @@ def check_review_environment(name: str, source: str) -> list[str]:
                           f"the `environment:` of {' and '.join(REVIEW_ENVIRONMENT_JOBS)} only, never a script or another "
                           "key")
     return errors
+
+
+def check_risky_callers(source: str) -> list[str]:
+    block = ALWAYS_RISKY_BLOCK.search(source)
+    patterns = block.group(1).splitlines() if block else []
+    callers = [(WORKFLOWS / caller).as_posix() for caller in RISKY_CALLERS]
+    return [f"{(WORKFLOWS / REVIEW_CALLER).as_posix()}: second-review-always doesn't list {caller}, which runs with a write "
+            "token on main's copy: add it to the block, so a change to it always gets the second review"
+            for caller in callers if agent_review.listed(caller, patterns) is None]
 
 
 def check_self_test(name: str, workflow: Node) -> list[str]:

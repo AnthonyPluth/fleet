@@ -13,6 +13,9 @@ from fleet_tools import self_check
 from fleet_tools.self_check import Node
 
 CODEX = "chatgpt-codex-connector[bot]"
+WORKFLOWS = ROOT / ".github" / "workflows"
+GATE_CALLER = WORKFLOWS / "merge-gate-caller.yml"
+THREADS_CALLER = WORKFLOWS / "merge-gate-threads-caller.yml"
 
 
 def events(workflow: Node) -> list[str]:
@@ -98,7 +101,47 @@ class Concurrency(unittest.TestCase):
         self.assertNotIn("merge-gate-threads-${{", text)
 
 
+class FleetsOwnCaller(unittest.TestCase):
+    def test_both_jobs_start_fleets_own_merge_gate(self) -> None:
+        workflow = self_check.parse(THREADS_CALLER.read_text(encoding="utf-8"))
+        assert isinstance(workflow, dict)
+        jobs = workflow["jobs"]
+        assert isinstance(jobs, dict)
+        self.assertEqual(sorted(jobs), ["codex-comment", "decide"])
+        for name, job in jobs.items():
+            with self.subTest(job=name):
+                assert isinstance(job, dict)
+                inputs = job["with"]
+                assert isinstance(inputs, dict)
+                self.assertEqual(job["uses"], "./.github/workflows/merge-gate-threads.yml")
+                self.assertEqual(inputs["merge-gate-workflow"], GATE_CALLER.name)
+
+    def test_it_is_the_documented_comment_caller_but_for_the_local_path_and_the_gate_it_names(self) -> None:
+        documented = next(text for text in threads_callers() if "issue_comment" in text)
+        ours, theirs = self_check.parse(THREADS_CALLER.read_text(encoding="utf-8")), self_check.parse(documented)
+        assert isinstance(ours, dict) and isinstance(theirs, dict)
+        for workflow in (ours, theirs):
+            jobs = workflow["jobs"]
+            assert isinstance(jobs, dict)
+            for job in jobs.values():
+                assert isinstance(job, dict) and isinstance(job["with"], dict)
+                job.pop("uses")
+                job["with"].pop("merge-gate-workflow", None)
+        self.assertEqual(ours, theirs)
+
+
 class Zizmor(unittest.TestCase):
+    def test_fleets_own_callers_pass_zizmor_with_the_documented_ignores_only(self) -> None:
+        texts = [path.read_text(encoding="utf-8") for path in (GATE_CALLER, THREADS_CALLER)]
+        result = run_zizmor(texts)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        documented = [line.strip() for _, text in snippets() for line in text.splitlines() if "zizmor: ignore" in line]
+        local = "# zizmor: ignore[self-repository] fleet self-check requires this form"
+        for line in "".join(texts).splitlines():
+            if "zizmor: ignore" in line:
+                with self.subTest(line=line.strip()):
+                    self.assertTrue(line.strip() in documented or line.endswith(local))
+
     def test_the_documented_callers_pass_zizmor(self) -> None:
         result = run_zizmor([text for _, text in snippets()])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
