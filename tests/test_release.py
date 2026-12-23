@@ -763,8 +763,10 @@ class AdoptingTest(unittest.TestCase):
 
     def test_secrets_are_passed_by_name(self) -> None:
         self.assertNotRegex(self.text.replace("(`secrets: inherit`", ""), r"secrets:\s*inherit\b")
-        for name in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "FLEET_BOT_PRIVATE_KEY"):
+        step = next(line for line in self.text.splitlines() if line.startswith("7. **Add the secrets and variables**"))
+        for name in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "FLEET_BOT_PRIVATE_KEY", "CODEX_TRIGGER_TOKEN"):
             self.assertIn(f"      {name}: ${{{{ secrets.{name} }}}}", self.text)
+            self.assertIn(f"`{name}`", step)
 
     def test_the_adoption_steps(self) -> None:
         for needle in ("fleet sync --to vX.Y.Z", ".fleet/version", '"ref": "vX.Y.Z"', "Merge gate",

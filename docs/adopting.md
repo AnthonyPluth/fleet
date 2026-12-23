@@ -19,7 +19,7 @@ The snippets name the release as `vX.Y.Z`: every merge to fleet's `main` is a re
 
 5. **Point `.claude/settings.json`** at the vendored hook and declare fleet's marketplace at the same tag ([Claude Code plugin](#claude-code-plugin)), and add `.claude/hooks/fleet.conf`. Add `.github/agent-review/context.md` (and `invariants.md` with `second-review-paths`) for the reviews.
 6. **Create the labels** the workflows use: `safety-critical` and `security` (they make a pull request risky for the second review; `security` also marks the "Deep security scan due" issue), `manual` (the "Deep security scan due" issue), `review-mining` (the "Repeated review findings" issue) and, with the agent task caller, `agent:start` (its start label). An issue opened with a label that doesn't exist fails.
-7. **Add the secrets and variables**: `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (the reviews and the agent task, as repository secrets or in an environment only the default branch can use: [The review secrets in an environment](#the-review-secrets-in-an-environment)), the variable `FLEET_BOT_APP_ID` and the secret `FLEET_BOT_PRIVATE_KEY` (the content sync's App), and optionally the variables `RUNS_ON`, `AGENT_REVIEW_BUDGET_USD` and `AGENT_REVIEW_MAX_TURNS`.
+7. **Add the secrets and variables**: `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (the reviews and the agent task, as repository secrets or in an environment only the default branch can use: [The review secrets in an environment](#the-review-secrets-in-an-environment)), the variable `FLEET_BOT_APP_ID` and the secret `FLEET_BOT_PRIVATE_KEY` (the content sync's App), the secret `CODEX_TRIGGER_TOKEN` where the merge gate has `require-codex-review: true` (a person's token, so the content's pull request gets its Codex review: [Content sync](#content-sync-two-pins-two-bots)), and optionally the variables `RUNS_ON`, `AGENT_REVIEW_BUDGET_USD` and `AGENT_REVIEW_MAX_TURNS`.
 8. **Protect `main` with a ruleset** (Settings, Rules, Rulesets, a branch ruleset targeting the default branch): require a pull request before merging, block force pushes and deletions, and require one status check, **Merge gate**, and nothing else. The gate already waits for every workflow, check run and status the pull request started, and for the required ones; requiring them again in the ruleset would keep a pull request whose path filters skip a workflow from ever merging. Don't allow bypass for bots: Dependabot's merges go through the gate.
 9. **Let Dependabot bump the pins**, in one group so every fleet workflow moves at once, a few days after a release:
 
@@ -849,6 +849,14 @@ An app carries two kinds of fleet pin. The **workflow pins** (`uses: AnthonyPlut
 
 The second bot is the point: a pull request opened with a workflow's own `GITHUB_TOKEN` starts no workflows, so nothing would check it. The sync pushes and opens its pull request with the `fleet-bot` GitHub App's installation token instead (`FLEET-SETUP` created the App and installed it on the three repositories; the caller passes its `FLEET_BOT_APP_ID` variable as `app-id` and its `FLEET_BOT_PRIVATE_KEY` secret by name). The token is minted by `actions/create-github-app-token` for this repository alone, narrowed to contents and pull requests, used in one step after the content is written, and revoked when the job ends. The App has no Workflows permission, so it couldn't push a change under `.github/workflows/`; the workflow checks that the sync touched nothing there before it commits anyway. Nothing merges by itself: the merge gate and the owner decide. The migration issue uses the workflow's own token (`issues: write`). The sync always reads the default branch, whatever ref a manual run was started from. The caller runs it on a push to `main` that touches the workflows (a pin bump merged by hand), when the merge gate starts it after merging a bump (`automerge-fleet-bumps` with the caller in `after-merge-workflows`: a merge made with the gate's token starts no `push` workflow), weekly (a run that failed) and by hand.
 
+Neither bot can ask Codex for a review: Codex answers a person, and ignores `@codex review` from an App or a workflow. So where the merge gate has `require-codex-review: true`, the content's pull request would wait for a person's comment. With the optional secret `CODEX_TRIGGER_TOKEN` the sync comments `@codex review` itself, once each time it opens the pull request or moves its head. A run that finds the open pull request already holding the same content on the same base pushes nothing and asks for nothing. The token:
+
+- belongs to a person Codex answers: someone with write access to the repository whose GitHub account is connected to Codex, since the comment is posted as them;
+- is a fine-grained personal access token for that one repository, with **Pull requests: Read and write** and nothing else;
+- expires on the date chosen when it is made. From then on the sync still opens and updates the pull request and its run stays green, with a warning that the comment was refused: replace the secret, and comment `@codex review` by hand on the pull request that missed it.
+
+It is read by the commenting step alone. Without the secret that step prints a notice that no review was requested, and never uses the App's or the workflow's token instead.
+
 ```yaml
 name: Sync fleet content
 
@@ -882,16 +890,17 @@ jobs:
       dry-run: ${{ inputs.dry-run || false }}
     secrets:
       FLEET_BOT_PRIVATE_KEY: ${{ secrets.FLEET_BOT_PRIVATE_KEY }}
+      CODEX_TRIGGER_TOKEN: ${{ secrets.CODEX_TRIGGER_TOKEN }}   # optional: asks Codex to review the pull request
 ```
 
 | Input | Default | What |
 | --- | --- | --- |
 | `app-id` | none | The fleet-bot App's id (`vars.FLEET_BOT_APP_ID`); needed unless `dry-run` |
-| `dry-run` | `false` | Print the plan, the diff and the pull request or issue; mint no token, push and open nothing |
+| `dry-run` | `false` | Print the plan, the diff, the pull request or issue and the Codex request; mint and read no token, push, open and comment nothing |
 | `fixture` | none | Self-test only: build a fixture consumer (`pins=v1.1.0 content=v1.0.0`) in place of the checkout; implies `dry-run` |
 | `fleet-ref` | the workflow's own commit | Where to fetch the planner from (fleet's self-test only) |
 
-Secret, passed by name: `FLEET_BOT_PRIVATE_KEY`. Outputs: `action` (`none`, `sync`, `migration`), `title`, `changed` (the sync commit's files, base64) and `body` (base64). `fleet sync-plan --root APP [--changelog CHANGELOG.md --body FILE]` is the planner (`fleet_tools/sync_workflow.py`): it prints the plan as `key=value` lines and exits 1 when the pins disagree, a pin has no version comment, the pins at one version name two commits or any of them is a ref that can move (`@main`, a tag), `.fleet/version` is missing or malformed, or the content is newer than the pins. The plan's `commit` is the pins' commit; pins at the content's version but another commit than `.fleet/version`'s plan a sync too, so the tag-versus-pin check runs.
+Secrets, passed by name: `FLEET_BOT_PRIVATE_KEY` (needed unless `dry-run`) and `CODEX_TRIGGER_TOKEN` (optional). Outputs: `action` (`none`, `sync`, `migration`), `title`, `changed` (the sync commit's files, base64) and `body` (base64). `fleet sync-plan --root APP [--changelog CHANGELOG.md --body FILE]` is the planner (`fleet_tools/sync_workflow.py`): it prints the plan as `key=value` lines and exits 1 when the pins disagree, a pin has no version comment, the pins at one version name two commits or any of them is a ref that can move (`@main`, a tag), `.fleet/version` is missing or malformed, or the content is newer than the pins. The plan's `commit` is the pins' commit; pins at the content's version but another commit than `.fleet/version`'s plan a sync too, so the tag-versus-pin check runs.
 
 ## Verify (control smoke, verify flows)
 
