@@ -260,7 +260,8 @@ jobs:
       # and body. The token reaches git as a header, never on a command line; the title and body are fleet's text. An open
       # pull request whose head already has this tree on this base isn't pushed again: a new commit with nothing new in
       # it would need its checks and its Codex review over again. The open one is updated before the push, so a refused
-      # update moves nothing, and the next run still pushes and asks.
+      # update moves nothing, and the next run still pushes and asks. A refused push does too, but until that run the pull
+      # request carries the new title and body over the old content.
       - name: Push the branch and open or update the pull request
         id: push
         if: steps.plan.outputs.action == 'sync' && !inputs.dry-run && inputs.fixture == ''

@@ -1023,6 +1023,21 @@ class CodexRequest(unittest.TestCase):
         self.assertEqual((done.returncode, self.head(), (self.root / "output").read_text(encoding="utf-8")), (1, before, ""))
         self.pushed(self.answers(), moved=True, content="content at v1.2.0\n")
 
+    def test_a_refused_push_leaves_the_new_title_and_the_next_run_pushes_and_asks(self) -> None:
+        self.pushed(self.answers(pull=False), moved=True)
+        before = self.head()
+        hook = write(self.remote, "hooks/pre-receive", "#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        done = self.push(self.answers(), content="content at v1.2.0\n")
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("pre-receive hook declined", done.stderr)
+        self.assertEqual(self.written(), ["PATCH repos/o/r/pulls/7"])
+        self.assertEqual((self.head(), (self.root / "output").read_text(encoding="utf-8")), (before, ""))
+        hook.unlink()
+        self.pushed(self.answers(), moved=True, content="content at v1.2.0\n")
+        self.ask({"POST repos/o/r/issues/7/comments": {}}, CODEX_TRIGGER_TOKEN="codex-token")
+        self.assertEqual(self.written(), ["POST repos/o/r/issues/7/comments"])
+
     def test_the_dry_run_prints_the_comment_and_reads_no_token(self) -> None:
         for action, asks in (("sync", True), ("migration", False)):
             with self.subTest(action=action):

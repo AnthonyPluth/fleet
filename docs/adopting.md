@@ -852,10 +852,10 @@ The second bot is the point: a pull request opened with a workflow's own `GITHUB
 Neither bot can ask Codex for a review: Codex answers a person, and ignores `@codex review` from an App or a workflow. So where the merge gate has `require-codex-review: true`, the content's pull request would wait for a person's comment. With the optional secret `CODEX_TRIGGER_TOKEN` the sync comments `@codex review` itself, once each time it opens the pull request or moves its head. A run that finds the open pull request already holding the same content on the same base pushes nothing and asks for nothing. The token:
 
 - belongs to a person Codex answers: someone with write access to the repository whose GitHub account is connected to Codex, since the comment is posted as them;
-- is a fine-grained personal access token for that one repository, with **Pull requests: Read and write** and nothing else;
-- expires on the date chosen when it is made. From then on the sync still opens and updates the pull request and its run stays green, with a warning that the comment was refused: replace the secret, and comment `@codex review` by hand on the pull request that missed it.
+- is a fine-grained personal access token for that one repository, with **Pull requests: Read and write** and nothing else. That permission does more than comment: whoever holds the token can also review (approve included) and edit pull requests there as that person, and any workflow on a branch of the repository can read a repository secret;
+- expires on the date chosen when it is made: choose a short one, 90 days at most, since the expiry limits what a leaked token is worth. From then on the sync still opens and updates the pull request and its run stays green, with a warning that the comment was refused: replace the secret, and comment `@codex review` by hand on the pull request that missed it.
 
-It is read by the commenting step alone. Without the secret that step prints a notice that no review was requested, and never uses the App's or the workflow's token instead.
+It is read by the commenting step alone. Without the secret that step prints a notice that no review was requested, and never uses the App's or the workflow's token instead. The sync asks only in the run that moved the head: if a run fails or is cancelled after it pushed to an open pull request and before it commented, the next run finds nothing new to push and asks for nothing, so comment `@codex review` there by hand.
 
 ```yaml
 name: Sync fleet content
