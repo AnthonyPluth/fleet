@@ -274,7 +274,7 @@ class DocumentedCallerTest(unittest.TestCase):
 
 **Files:**
 - Create: `templates/github/pull_request_template.md`, `templates/github/ISSUE_TEMPLATE/agent-task.md`, `templates/github/ISSUE_TEMPLATE/config.yml`
-- Modify: `fleet_tools/vendor.py`, `.github/workflows/sync.yml` (the sparse checkout gains `templates`), `docs/adopting.md`, `AGENTS.md`, and what `sync --self` writes
+- Modify: `fleet_tools/vendor.py`, `pyproject.toml` (`[tool.poetry].include` gains `templates/github/**/*`, in the sdist and the wheel), `.github/workflows/sync.yml` (the sparse checkout gains `templates`), `docs/adopting.md`, `AGENTS.md`, and what `sync --self` writes
 - Test: `tests/test_sync_vendor.py`, `test_sync_workflow.py`, `test_agent_task.py`, `test_drift.py`
 
 **Interfaces:**
@@ -288,6 +288,7 @@ The vendored line is a YAML comment in `config.yml` and in `agent-task.md`'s fro
 | Module | Test | Asserts |
 | --- | --- | --- |
 | `test_sync_vendor` | `test_the_templates_replace_an_apps_own` | Different files at the three targets become fleet's |
+| | `test_every_vendored_source_is_in_the_package` | Every source `vendor.working_tree(ROOT)` finds matches a path in `[tool.poetry].include`, for both formats. `working_tree` skips a missing source without a word, so an installed fleet would sync no templates and report success |
 | | `test_the_issue_template_and_the_skill_list_the_same_sections` | The template's bold headings equal the skill's fallback list, in order: Context, Scope, Out of scope, Acceptance criteria, Tests, Depends on, Model |
 | | `test_the_pull_request_template_keeps_the_verification_markers` | Both `fleet-verification` marker lines are there |
 | `test_agent_task` | `test_the_model_is_read_from_an_issue_written_from_the_template` | The template with `Sonnet: a rename.` under Model gives `claude-sonnet-5-5`; unfilled, it gives `None` |
@@ -297,7 +298,7 @@ In `SyncWritesNoWorkflow`, `changed_by_a_sync` and its two callers compare `.git
 
 - [ ] **Step 2: Run the four modules.** Expected: the new tests fail.
 - [ ] **Step 3: Write the templates** as the issue describes. The pull request template is fleet's current one.
-- [ ] **Step 4: Add the entries and the sparse path,** then `poetry run fleet sync --self`. `FixtureMode` fails if the sparse checkout misses a file the sync needs.
+- [ ] **Step 4: Add the entries, the package paths and the sparse path,** then `poetry run fleet sync --self`. Build the wheel once (`poetry build -f wheel -o "$(mktemp -d)"`) and check that it lists the three templates. `FixtureMode` fails if the sparse checkout misses a file the sync needs.
 - [ ] **Step 5: `docs/adopting.md` and `AGENTS.md`** as the issue says, and one sentence: an app that wants another template asks fleet, since its own is replaced.
 - [ ] **Step 6: Run the four modules and `fleet self-check`.** Expected: pass. Commit.
 
