@@ -262,11 +262,12 @@ class DocumentedCallerTest(unittest.TestCase):
 | --- | --- | --- |
 | `test_sync_vendor` | `test_fleets_own_tree_carries_every_skill_and_agent_with_no_version` | One `fleet-<name>` directory per plugin skill and both agents; no `v\d` in the note line; neither the hook nor `tools/fleet` exists |
 | | `test_self_sync_is_idempotent_and_drops_a_retired_skill` | A second run changes nothing; after deleting a source skill its copy goes |
+| | `test_a_failed_self_sync_restores_a_retired_copy` | With a source skill deleted and a fixture consumer that fails to sync, fleet's `.claude/` is as it was |
 | | `test_an_unversioned_skill_is_not_vendored_in_an_app` | `is_vendored_skill` is false for fleet's own copy |
 | `test_self_check` | `test_an_edited_missing_or_stray_copy_fails` | One error for each, naming the file |
 
 - [ ] **Step 2: Run both modules.** Expected: the new tests fail.
-- [ ] **Step 3: Implement.** `sync_self` adds `own(root)`'s targets to its snapshot, so a failure later in the run removes them again.
+- [ ] **Step 3: Implement.** `sync_self` adds `own(root)`'s targets and every file `vendor.reserved(root)` finds to its snapshot, so a failure later in the run removes the new copies and puts back the retired ones.
 - [ ] **Step 4: `poetry run fleet sync --self`,** then the two `AGENTS.md` lines the issue names. The fixture consumers must not change.
 - [ ] **Step 5: Run both modules and `fleet self-check`.** Expected: pass. Commit.
 
