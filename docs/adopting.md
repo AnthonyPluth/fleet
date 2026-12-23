@@ -244,7 +244,7 @@ The app adds `.github/agent-review/context.md` (what the app is, what private da
 | `max-turns` | `60` | The most round trips to the model a review may take |
 | `second-review-labels` | `safety-critical,security` | Labels that make a pull request risky, comma-separated |
 | `second-review-paths` | none | Changed paths that make a pull request risky, one glob per line (`**` spans directories; `!` starts an exception within this list), on top of `second-review-always`'s. Setting it requires `.github/agent-review/invariants.md` |
-| `second-review-always` | `.github/**`, `.claude/**`, `.mcp.json` and `!.claude/skills/*/references/**/*.md` | Changed paths that always make a pull request risky, one glob per line, matched whatever their case; a line starting with `!` is an exception, matched exactly ([Which paths are always risky](#which-paths-are-always-risky)). The default is everything under `.github/` and `.claude/` but a skill's reference documents, and the root `.mcp.json`. A caller that wants the second review on fewer paths lists them; fleet's own caller lists every reusable workflow, `release.yml` and `release-check.yml`, everything under `fleet_tools/` (`release.yml` runs `fleet_tools/cli.py`, which imports every module), the scripts and agent-review files, CODEOWNERS, `.claude/**` (with no exception), `plugins/**` and `shim/**` (tests keep new reusable workflows and the release's files in the list) |
+| `second-review-always` | `.github/**`, `.claude/**`, `.mcp.json` and `!.claude/skills/*/references/**/*.md` | Changed paths that always make a pull request risky, one glob per line, matched whatever their case; a line starting with `!` is an exception, matched exactly ([Which paths are always risky](#which-paths-are-always-risky)). The default is everything under `.github/` and `.claude/` but a skill's reference documents, and the root `.mcp.json`. A caller that wants the second review on fewer paths lists them; fleet's own caller lists every reusable workflow, its own callers of the review and the merge gate, `release.yml` and `release-check.yml`, everything under `fleet_tools/` (`release.yml` runs `fleet_tools/cli.py`, which imports every module), the scripts and agent-review files, CODEOWNERS, `.claude/**` (with no exception), `plugins/**` and `shim/**` (tests keep new reusable workflows and the release's files in the list) |
 | `second-review-budget-usd` | `10` | The most the second review may spend, in US dollars |
 | `second-review-max-turns` | `120` | The most round trips to the model the second review may take |
 | `environment` | none | The GitHub environment that holds the secrets: the `review` and `second-review` jobs run in it, for a pull request from the repository's own branches only ([below](#the-review-secrets-in-an-environment)). Empty runs them in none, as before |
@@ -539,7 +539,7 @@ jobs:
         CodeQL
 ```
 
-Inputs, each with the default fleet's own gate uses:
+Inputs and their defaults (fleet's own caller, `merge-gate-caller.yml`, passes its three workflows, `require-codex-review: true` and `automerge-dependabot: false`):
 
 | Input | Default | What |
 | --- | --- | --- |

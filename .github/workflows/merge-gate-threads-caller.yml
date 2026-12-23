@@ -1,0 +1,32 @@
+name: Merge gate threads
+
+# Starts fleet's merge gate (merge-gate-caller.yml) again on a new review, review comment or Codex comment, none of
+# which starts a workflow the gate listens to: docs/adopting.md's second caller under "Open review threads", by local
+# path. It checks out nothing, and has no concurrency group, for the reasons given there.
+on:
+  pull_request_review:
+    types: [submitted]
+  pull_request_review_comment:
+    types: [created, edited, deleted]
+  issue_comment:   # zizmor: ignore[dangerous-triggers] only Codex's own comment on a pull request starts a job, which checks out nothing and passes main's merge gate only the number
+    types: [created, edited]
+
+permissions: {}
+
+jobs:
+  decide:
+    if: github.event_name != 'issue_comment' && github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      actions: write   # start the merge gate
+    uses: ./.github/workflows/merge-gate-threads.yml   # zizmor: ignore[self-repository] fleet self-check requires this form
+    with:
+      pr: ${{ github.event.pull_request.number }}
+      merge-gate-workflow: merge-gate-caller.yml
+  codex-comment:
+    if: github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.comment.user.login == 'chatgpt-codex-connector[bot]'
+    permissions:
+      actions: write   # start the merge gate
+    uses: ./.github/workflows/merge-gate-threads.yml   # zizmor: ignore[self-repository] fleet self-check requires this form
+    with:
+      pr: ${{ github.event.issue.number }}
+      merge-gate-workflow: merge-gate-caller.yml

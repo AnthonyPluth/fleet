@@ -1,0 +1,4 @@
+---
+kind: changed
+---
+fleet's own pull requests go through fleet's merge gate (#165). `.github/workflows/merge-gate-caller.yml` ("Merge gate") and `merge-gate-threads-caller.yml` ("Merge gate threads") are `docs/adopting.md`'s callers by local path: the gate requires "fleet CI", "Release check", "Self-test", "Second review" and Codex's review of the head commit, marks a passing draft ready, and leaves Dependabot's pull requests for the owner, since every merge here is a release. `agent-review-caller.yml` starts the gate once it has set its status, and `fleet self-check` fails when it or either new caller isn't among the paths fleet's second review always reads. `AGENTS.md` and `docs/release.md` say so in place of "fleet has no merge gate". Nothing changes for an app: no input, status or `AGENTS.md` block changes.

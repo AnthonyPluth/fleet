@@ -1,0 +1,49 @@
+name: Merge gate
+
+# fleet's pull requests go through its own reusable gate (merge-gate.yml), called by local path as
+# agent-review-caller.yml calls the review: docs/adopting.md's caller ("Merge gate") but for that path and the inputs.
+# It runs main's copy with a write token and checks out nothing of the pull request. The workflow_run list and
+# required-workflows are fleet's own pull request workflows; "Second review" is required by the gate's default. A merge
+# here is a release, so Dependabot's pull requests are left for the owner (automerge-dependabot: false). The job grants
+# what the called job asks for, the merge's contents: write included (a called workflow can't be given more than its
+# caller has). agent-review-caller.yml and merge-gate-threads-caller.yml start it with a pull request's number.
+on:  # zizmor: ignore[dangerous-triggers]
+  workflow_run:
+    workflows: [fleet CI, Release check, Self-test]
+    types: [completed]
+  check_suite:
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Pull request number"
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: merge-gate-${{ github.event.workflow_run.head_sha || github.event.check_suite.head_sha || inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
+      (github.event_name == 'check_suite' && github.event.check_suite.app.slug != 'github-actions')
+    permissions:
+      contents: write          # the called job asks for it: read pyproject.toml, and merge where automerge-dependabot is on
+      pull-requests: write     # mark a draft ready, and read its commits and files
+      statuses: write          # the "Merge gate" status
+      actions: write           # read the pull request's workflow runs
+      checks: read             # other apps' check runs
+    uses: ./.github/workflows/merge-gate.yml   # zizmor: ignore[self-repository] fleet self-check requires this form
+    with:
+      sha: ${{ github.event.workflow_run.head_sha || github.event.check_suite.head_sha }}
+      pr: ${{ inputs.pr }}
+      required-workflows: |
+        fleet CI
+        Release check
+        Self-test
+      require-codex-review: true
+      automerge-dependabot: false

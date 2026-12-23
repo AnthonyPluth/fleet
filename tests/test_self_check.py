@@ -255,6 +255,46 @@ class GuardScriptTest(unittest.TestCase):
                 self.assertNotIn("fleet at", done.stdout)
 
 
+class RiskyCallersTest(unittest.TestCase):
+    def source(self) -> str:
+        return (cli.ROOT / ".github/workflows/agent-review-caller.yml").read_text(encoding="utf-8")
+
+    def test_each_caller_with_a_write_token_must_be_always_risky(self) -> None:
+        source = self.source()
+        self.assertEqual(self_check.check_risky_callers(source), [])
+        for caller in self_check.RISKY_CALLERS:
+            with self.subTest(caller=caller):
+                without = source.replace(f"        .github/workflows/{caller}\n", "")
+                errors = self_check.check_risky_callers(without)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(f".github/workflows/{caller}", errors[0])
+
+    def test_the_check_reads_the_list_as_the_second_review_does(self) -> None:
+        def caller(block: str) -> str:
+            return f"jobs:\n  review:\n    with:\n      second-review-always:{block}\n    secrets: {{}}\n"
+
+        self.assertEqual(self_check.check_risky_callers(caller(" |\n        .github/**\n")), [])
+        excepted = self_check.check_risky_callers(caller(" |\n        .github/**\n        !.github/workflows/merge-gate-caller.yml\n"))
+        self.assertEqual(len(excepted), 1, excepted)
+        self.assertIn(".github/workflows/merge-gate-caller.yml", excepted[0])
+        for unread in ("", " .github/**", " |\n        docs/**\n"):
+            with self.subTest(block=unread):
+                self.assertEqual(len(self_check.check_risky_callers(caller(unread))), len(self_check.RISKY_CALLERS))
+
+    def test_self_check_fails_on_a_caller_missing_from_the_list(self) -> None:
+        repo = Repo(self)
+        path = repo.workflows / "agent-review-caller.yml"
+        path.write_text(self.source(), encoding="utf-8")
+        self.assertEqual(self_check.check(repo.root), [])
+        for caller in ("merge-gate-caller.yml", "merge-gate-threads-caller.yml"):
+            with self.subTest(caller=caller):
+                path.write_text(self.source().replace(f"        .github/workflows/{caller}\n", ""), encoding="utf-8")
+                errors = self_check.check(repo.root)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertTrue(errors[0].startswith(".github/workflows/agent-review-caller.yml: "), errors)
+                self.assertIn(f".github/workflows/{caller}", errors[0])
+
+
 class EventNamesTest(unittest.TestCase):
     def test_a_doc_or_workflow_naming_the_review_thread_webhook_fails(self) -> None:
         for path in ("docs/adopting.md", "README.md", ".github/workflows/merge-gate-threads.yml",

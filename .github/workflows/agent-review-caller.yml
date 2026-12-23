@@ -3,11 +3,12 @@ name: Agent review
 # fleet dogfoods its own reusable review (agent-review.yml): this caller declares the triggers, which a called workflow
 # can't, and passes the secrets by name. On pull_request_target the caller, and the local workflow it calls, are the
 # base branch's copies, so a pull request can't change how it is reviewed. The job grants what the called jobs ask
-# for (a called workflow can't be given more than its caller has). fleet has no merge gate caller yet, so none is
-# started after the status is set (merge-gate-workflow is empty); the apps keep the default, merge-gate.yml. It keeps
-# fleet's default review policy, as an app's caller does: no first review (first-review is left at false), and the
-# second review on every pull request that changes a path below or carries a security label. The paths include all of
-# fleet_tools/: release.yml runs fleet_tools/cli.py, which imports every module, and the apps' CI runs the same command.
+# for (a called workflow can't be given more than its caller has). Once the status is set it starts fleet's own merge
+# gate, merge-gate-caller.yml (an app keeps the default, merge-gate.yml). It keeps fleet's default review policy, as an
+# app's caller does: no first review (first-review is left at false), and the second review on every pull request that
+# changes a path below or carries a security label. The paths include all of fleet_tools/ (release.yml runs
+# fleet_tools/cli.py, which imports every module, and the apps' CI runs the same command) and the callers that hold a
+# write token, this one and the merge gate's two (fleet self-check holds those three).
 on:  # zizmor: ignore[dangerous-triggers] -- runs main's workflow; the pull request's code is only read, never run
   pull_request_target:
     branches: [main]
@@ -26,7 +27,7 @@ jobs:
     with:
       budget-usd: ${{ vars.AGENT_REVIEW_BUDGET_USD || '3' }}
       max-turns: ${{ vars.AGENT_REVIEW_MAX_TURNS || '60' }}
-      merge-gate-workflow: ""
+      merge-gate-workflow: merge-gate-caller.yml
       second-review-always: |
         .github/workflows/agent-review.yml
         .github/workflows/agent-review-caller.yml
@@ -37,7 +38,9 @@ jobs:
         .github/workflows/docker.yml
         .github/workflows/docs.yml
         .github/workflows/merge-gate.yml
+        .github/workflows/merge-gate-caller.yml
         .github/workflows/merge-gate-threads.yml
+        .github/workflows/merge-gate-threads-caller.yml
         .github/workflows/mining-tasks.yml
         .github/workflows/release.yml
         .github/workflows/release-check.yml
