@@ -933,11 +933,11 @@ jobs:
       fixture-commit: 0123456789abcdef0123456789abcdef01234567
 
   # The content sync (FLEET-SYNC) in dry run on fixture consumers built from this commit (fixture implies dry-run: no
-  # App, no push, no pull request, no issue), one case each from the acceptance criteria: pins a minor ahead of the
-  # content, which must change exactly the AGENTS.md blocks, the vendored files and .fleet/version and nothing under
-  # .github/workflows/; pins equal to the content, which does nothing; pins a major ahead, which is the migration issue.
-  # Each case's fixture differs, so the calls land in distinct concurrency groups. The called job asks for
-  # `issues: write`, so the caller grants it.
+  # App, no push, no pull request, no issue, no comment), one case each from the acceptance criteria: pins a minor ahead
+  # of the content, which must change exactly the AGENTS.md blocks, the vendored files and .fleet/version and nothing
+  # under .github/workflows/, and whose log prints the Codex request a real run would comment; pins equal to the
+  # content, which does nothing; pins a major ahead, which is the migration issue. Each case's fixture differs, so the
+  # calls land in distinct concurrency groups. The called job asks for `issues: write`, so the caller grants it.
   sync-minor:
     name: Sync (fixture, pins a minor ahead)
     permissions:

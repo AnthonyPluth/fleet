@@ -20,6 +20,12 @@ name: Sync fleet content
 # the content is written. Nothing is merged here: the merge gate and the owner decide, as for any pull request. The
 # migration issue needs no App: the workflow's own token with `issues: write` opens it.
 #
+# Codex reviews a push only when a person asks, and ignores the App's and the workflow's tokens. So when a run opened the
+# pull request or moved its head, one more step comments `@codex review` with CODEX_TRIGGER_TOKEN, an optional token of a
+# person Codex answers, which reaches that step alone. Without it the step says that nobody was asked; it never falls
+# back to another token. A run whose content and base are what the branch already holds pushes nothing, so it asks for
+# nothing.
+#
 # The caller (docs/adopting.md has the snippet) runs it on push to main touching .github/workflows/**, weekly and by
 # hand, and keeps a concurrency group. Nothing from a pull request is read: the sync runs on the default branch's
 # content, the versions it handles are checked to be vX.Y.Z before they reach a command, and the branch name, the
@@ -46,6 +52,9 @@ on:
     secrets:
       FLEET_BOT_PRIVATE_KEY:
         description: The fleet-bot App's private key, to push the branch and open the pull request with. Not needed for dry-run.
+        required: false
+      CODEX_TRIGGER_TOKEN:
+        description: A token of a person Codex answers (fine-grained, this repository alone, pull requests read and write), to ask for a review of the pull request with. Without it none is asked for.
         required: false
     outputs:
       action:
@@ -246,10 +255,15 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
-      # The one step with the token: commit as the App's bot, rewrite the fleet/sync branch (the workflow's own; each
-      # run rebuilds it from the default branch's content) and open the pull request, or update the open one's title
-      # and body. The token reaches git as a header, never on a command line; the title and body are fleet's text.
+      # The one step with the App's token: commit as the App's bot, rewrite the fleet/sync branch (the workflow's own;
+      # each run rebuilds it from the default branch's content) and open the pull request, or update the open one's title
+      # and body. The token reaches git as a header, never on a command line; the title and body are fleet's text. An open
+      # pull request whose head already has this tree on this base isn't pushed again: a new commit with nothing new in
+      # it would need its checks and its Codex review over again. The open one is updated before the push, so a refused
+      # update moves nothing, and the next run still pushes and asks. A refused push does too, but until that run the pull
+      # request carries the new title and body over the old content.
       - name: Push the branch and open or update the pull request
+        id: push
         if: steps.plan.outputs.action == 'sync' && !inputs.dry-run && inputs.fixture == ''
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
@@ -269,17 +283,49 @@ jobs:
           git config user.email "${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
           printf '%s\n\nfleet content at %s, the version the workflow pins carry: the AGENTS.md blocks, the vendored files and .fleet/version, by the sync workflow (%s).\n' \
             "$TITLE" "$PIN" "$RUN_URL" | git commit -q -F -
-          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
-            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
-            git push --force --quiet "https://github.com/$REPO" "HEAD:refs/heads/$BRANCH"
           existing=$(gh api --paginate "repos/$REPO/pulls?state=open&head=$OWNER:$BRANCH&base=$BASE&per_page=100" --jq '.[].number')
           existing=${existing%%$'\n'*}
           python3 -I -c 'import json, os, sys; print(json.dumps({"title": os.environ["TITLE"], "body": open(sys.argv[1], encoding="utf-8").read(), "head": os.environ["BRANCH"], "base": os.environ["BASE"]}))' \
             "$RUNNER_TEMP/body.md" > "$RUNNER_TEMP/pull.json"
+          moved=true
           if [[ "$existing" =~ ^[0-9]+$ ]]; then
+            if head=$(gh api "repos/$REPO/git/ref/heads/$BRANCH" --jq .object.sha) &&
+               held=$(gh api "repos/$REPO/git/commits/$head" --jq '[.tree.sha, .parents[].sha] | join(" ")'); then
+              if [ "$held" = "$(git rev-parse 'HEAD^{tree}') $(git rev-parse 'HEAD^')" ]; then moved=false; fi
+            else
+              echo "::warning::Couldn't read $BRANCH's head commit, so it is pushed again even if nothing in it changed"
+            fi
             gh api -X PATCH "repos/$REPO/pulls/$existing" --input "$RUNNER_TEMP/pull.json" --jq .html_url
+          fi
+          if [ "$moved" = true ]; then
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+              git push --force --quiet "https://github.com/$REPO" "HEAD:refs/heads/$BRANCH"
           else
-            gh api -X POST "repos/$REPO/pulls" --input "$RUNNER_TEMP/pull.json" --jq .html_url
+            echo "$BRANCH already holds this content on this base: not pushed again"
+          fi
+          if ! [[ "$existing" =~ ^[0-9]+$ ]]; then
+            opened=$(gh api -X POST "repos/$REPO/pulls" --input "$RUNNER_TEMP/pull.json" --jq '"\(.number) \(.html_url)"')
+            existing=${opened%% *}
+            echo "${opened#* }"
+          fi
+          printf 'number=%s\nmoved=%s\n' "$existing" "$moved" >> "$GITHUB_OUTPUT"
+
+      # The one step with the person's token, and the comment is fixed text. A refused comment (the token expired, or
+      # has no access here) is a warning: the pull request is open by now, and its review can be asked for by hand.
+      - name: Ask Codex to review the pull request
+        if: steps.push.outputs.moved == 'true'
+        env:
+          CODEX_TRIGGER_TOKEN: ${{ secrets.CODEX_TRIGGER_TOKEN }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ steps.push.outputs.number }}
+        run: |
+          if [ -z "$CODEX_TRIGGER_TOKEN" ]; then
+            echo "::notice::No Codex review was requested on pull request #$NUMBER: the CODEX_TRIGGER_TOKEN secret isn't set, or the caller doesn't pass it. To have one, comment @codex review there by hand."
+          elif GH_TOKEN=$CODEX_TRIGGER_TOKEN gh api -X POST "repos/$REPO/issues/$NUMBER/comments" -f 'body=@codex review' > /dev/null; then
+            echo "Commented @codex review on pull request #$NUMBER"
+          else
+            echo "::warning::Couldn't comment @codex review on pull request #$NUMBER with CODEX_TRIGGER_TOKEN (has it expired, or does it lack access to this repository's pull requests?). Comment it there by hand."
           fi
 
       # A newer major: one issue with the migration title, unless one is open. The workflow's own token.
@@ -307,6 +353,9 @@ jobs:
           TITLE: ${{ steps.plan.outputs.title }}
         run: |
           case "$ACTION" in
-            sync) echo "(dry run) would push fleet/sync and open or update the pull request: $TITLE" ;;
+            sync)
+              echo "(dry run) would push fleet/sync and open or update the pull request: $TITLE"
+              echo "(dry run) would comment on the pull request: @codex review"
+              ;;
             migration) echo "(dry run) would open the issue: $TITLE" ;;
           esac

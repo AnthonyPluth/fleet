@@ -1,6 +1,7 @@
 import base64
 import contextlib
 import io
+import json
 import re
 import shutil
 import subprocess
@@ -71,6 +72,30 @@ CHANGELOG = """# Changelog
 ### Added
 
 - The first release.
+"""
+PUSH_STEP = "Push the branch and open or update the pull request"
+CODEX_STEP = "Ask Codex to review the pull request"
+STUB_GH = """
+import json
+import os
+import subprocess
+import sys
+
+args = sys.argv[1:]
+with open(os.environ["GH_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps({"args": args, "token": os.environ.get("GH_TOKEN")}) + chr(10))
+method = args[args.index("-X") + 1] if "-X" in args else "GET"
+path = next(arg for arg in args if "/" in arg).split("?")[0]
+with open(os.environ["GH_ANSWERS"], encoding="utf-8") as recorded:
+    answers = json.load(recorded)
+if f"{method} {path}" not in answers:
+    print(json.dumps({"message": "Not Found", "status": "404"}), end="")
+    sys.exit("gh: Not Found (HTTP 404)")
+answer = json.dumps(answers[f"{method} {path}"])
+if "--jq" in args:
+    subprocess.run(["jq", "-r", args[args.index("--jq") + 1]], input=answer, text=True, check=True)
+else:
+    print(answer)
 """
 Node = dict[str, Any]
 
@@ -598,8 +623,9 @@ class SyncWorkflow(unittest.TestCase):
         self.assertEqual(mapping(inputs["dry-run"])["default"], "false")
         self.assertEqual(mapping(inputs["app-id"])["default"], "")
         secrets = mapping(call["secrets"])
-        self.assertEqual(list(secrets), ["FLEET_BOT_PRIVATE_KEY"])
-        self.assertEqual(mapping(secrets["FLEET_BOT_PRIVATE_KEY"])["required"], "false")
+        self.assertEqual(list(secrets), ["FLEET_BOT_PRIVATE_KEY", "CODEX_TRIGGER_TOKEN"])
+        for name in secrets:
+            self.assertEqual(mapping(secrets[name])["required"], "false", name)
         self.assertEqual(sorted(call["outputs"]), ["action", "body", "changed", "title"])
         self.assertNotIn("env", self.workflow)
         self.assertEqual(self.workflow["permissions"], "{}")
@@ -649,6 +675,18 @@ class SyncWorkflow(unittest.TestCase):
         self.assertEqual(users, ["Push the branch and open or update the pull request"])
         push = self.steps["Push the branch and open or update the pull request"]
         self.assertIn("GH_TOKEN: ${{ steps.token.outputs.token }}", push)
+
+    def test_only_the_codex_token_reaches_the_codex_step(self) -> None:
+        steps = {str(step.get("name") or step.get("uses")): step for step in steps_of(self.workflow, "sync")}
+        codex = steps.pop(CODEX_STEP)
+        self.assertEqual(codex["env"], {"CODEX_TRIGGER_TOKEN": "${{ secrets.CODEX_TRIGGER_TOKEN }}", "REPO": "${{ github.repository }}",
+                                        "NUMBER": "${{ steps.push.outputs.number }}"})
+        self.assertEqual(codex["if"], "steps.push.outputs.moved == 'true'")
+        self.assertEqual(steps[PUSH_STEP]["id"], "push")
+        for foreign in ("steps.token", "github.token", "secrets.GITHUB_TOKEN", "FLEET_BOT"):
+            self.assertNotIn(foreign, json.dumps(codex))
+        for name, step in steps.items():
+            self.assertNotIn("CODEX_TRIGGER_TOKEN", json.dumps(step), name)
 
     def test_the_push_step_runs_only_for_a_real_sync_and_nothing_of_the_consumers(self) -> None:
         push = self.steps["Push the branch and open or update the pull request"]
@@ -847,6 +885,166 @@ class FixtureMode(unittest.TestCase):
                                       capture_output=True, text=True, check=False)
                 self.assertEqual(done.returncode, code, done.stdout + done.stderr)
                 self.assertIn(needle, done.stdout)
+
+
+class CodexRequest(unittest.TestCase):
+    BRANCH = "refs/heads/fleet/sync"
+
+    def setUp(self) -> None:
+        self.steps = step_sources(SYNC.read_text(encoding="utf-8"), "sync")
+        self.root = temporary(self)
+        self.remote = self.root / "remotes/o/r"
+        seed = self.root / "seed"
+        write(seed, "AGENTS.md", "content at v1.0.0\n")
+        git(seed, "init", "-q", "-b", "main")
+        commit(seed, "chore: the app")
+        git(self.root, "clone", "-q", "--bare", str(seed), str(self.remote))
+        write(self.root, "bin/gh", f"#!{sys.executable}{STUB_GH}").chmod(0o755)
+        write(self.root, "gitconfig", f'[url "file://{self.root}/remotes/"]\n\tinsteadOf = https://github.com/\n')
+        write(self.root, "temp/body.md", "The body.\n")
+
+    def run_step(self, name: str, env: dict[str, str], answers: Node) -> subprocess.CompletedProcess[str]:
+        write(self.root, "answers.json", json.dumps(answers))
+        for path in ("gh.log", "output"):
+            write(self.root, path, "")
+        return subprocess.run(["bash", "-eo", "pipefail", "-c", script_of(self.steps[name])], cwd=self.root, capture_output=True, text=True, check=False,
+                              env={"PATH": f"{self.root / 'bin'}:/usr/bin:/bin", "HOME": str(self.root), "GH_LOG": str(self.root / "gh.log"),
+                                   "GH_ANSWERS": str(self.root / "answers.json"), "GITHUB_OUTPUT": str(self.root / "output"),
+                                   "RUNNER_TEMP": str(self.root / "temp"), "GIT_CONFIG_GLOBAL": str(self.root / "gitconfig"), "REPO": "o/r", **env})
+
+    def calls(self) -> list[Node]:
+        return [json.loads(line) for line in (self.root / "gh.log").read_text(encoding="utf-8").splitlines()]
+
+    def written(self) -> list[str]:
+        return [f"{call['args'][2]} {call['args'][3]}" for call in self.calls() if call["args"][1] == "-X"]
+
+    def ask(self, answers: Node, **env: str) -> subprocess.CompletedProcess[str]:
+        return self.run_step(CODEX_STEP, {"NUMBER": "7", "GITHUB_TOKEN": "workflow-token", **env}, answers)
+
+    def head(self) -> str:
+        return git(self.remote, "rev-parse", self.BRANCH).strip()
+
+    def answers(self, pull: bool = True) -> Node:
+        opened = {"number": 7, "html_url": "https://github.com/o/r/pull/7"}
+        found: Node = {"GET users/bot%5Bbot%5D": {"id": 1}, "GET repos/o/r/pulls": [opened] if pull else [], "POST repos/o/r/pulls": opened,
+                       "PATCH repos/o/r/pulls/7": opened}
+        if git(self.remote, "for-each-ref", self.BRANCH):
+            tree, *parents = git(self.remote, "show", "-s", "--format=%T %P", self.BRANCH).split()
+            found["GET repos/o/r/git/ref/heads/fleet/sync"] = {"object": {"sha": self.head()}}
+            found[f"GET repos/o/r/git/commits/{self.head()}"] = {"tree": {"sha": tree}, "parents": [{"sha": parent} for parent in parents]}
+        return found
+
+    def push(self, answers: Node, content: str = "content at v1.1.0\n", run: str = "1") -> subprocess.CompletedProcess[str]:
+        shutil.rmtree(self.root / "app", ignore_errors=True)
+        git(self.root, "clone", "-q", "--depth", "1", f"file://{self.remote}", "app")
+        write(self.root / "app", "AGENTS.md", content)
+        git(self.root / "app", "add", "-A")
+        return self.run_step(PUSH_STEP, {"GH_TOKEN": "app-token", "APP_SLUG": "bot", "OWNER": "o", "BASE": "main", "BRANCH": "fleet/sync",
+                                         "TITLE": "chore: fleet content v1.1.0", "PIN": "v1.1.0", "RUN_URL": f"https://github.com/o/r/actions/runs/{run}"},
+                             answers)
+
+    def pushed(self, answers: Node, moved: bool, **inputs: str) -> subprocess.CompletedProcess[str]:
+        before = self.head() if git(self.remote, "for-each-ref", self.BRANCH) else ""
+        done = self.push(answers, **inputs)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((self.root / "output").read_text(encoding="utf-8").splitlines(), ["number=7", f"moved={str(moved).lower()}"])
+        self.assertEqual(self.head() != before, moved)
+        return done
+
+    def test_a_moved_head_is_asked_for_once(self) -> None:
+        for env in ({}, {"GH_TOKEN": "app-token"}):
+            with self.subTest(env=env):
+                done = self.ask({"POST repos/o/r/issues/7/comments": {}}, CODEX_TRIGGER_TOKEN="codex-token", **env)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(self.calls(), [{"args": ["api", "-X", "POST", "repos/o/r/issues/7/comments", "-f", "body=@codex review"],
+                                                 "token": "codex-token"}])
+                self.assertNotIn("::", done.stdout)
+                self.assertNotIn("codex-token", done.stdout + done.stderr)
+
+    def test_without_the_secret_it_says_so_and_posts_nothing(self) -> None:
+        done = self.ask({}, CODEX_TRIGGER_TOKEN="", GH_TOKEN="app-token")
+        self.assertEqual((done.returncode, self.calls()), (0, []), done.stdout + done.stderr)
+        self.assertTrue(done.stdout.startswith("::notice::"), done.stdout)
+        self.assertIn("CODEX_TRIGGER_TOKEN", done.stdout)
+        self.assertIn("#7", done.stdout)
+
+    def test_a_refused_comment_is_a_warning(self) -> None:
+        done = self.ask({}, CODEX_TRIGGER_TOKEN="codex-token")
+        self.assertEqual((done.returncode, len(self.calls())), (0, 1), done.stdout + done.stderr)
+        self.assertTrue(done.stdout.startswith("::warning::"), done.stdout)
+        self.assertIn("CODEX_TRIGGER_TOKEN", done.stdout)
+        self.assertIn("HTTP 404", done.stderr)
+
+    def test_the_first_push_opens_the_pull_request(self) -> None:
+        self.pushed(self.answers(pull=False), moved=True)
+        self.assertEqual(self.written(), ["POST repos/o/r/pulls"])
+        self.assertEqual({call["token"] for call in self.calls()}, {"app-token"})
+
+    def test_the_same_content_is_not_pushed_again(self) -> None:
+        self.pushed(self.answers(pull=False), moved=True)
+        done = self.pushed(self.answers(), moved=False, run="2")
+        self.assertEqual(self.written(), ["PATCH repos/o/r/pulls/7"])
+        self.assertIn("not pushed again", done.stdout)
+        self.assertNotIn("::warning::", done.stdout)
+        self.pushed(self.answers(pull=False), moved=True, run="3")
+
+    def test_a_new_base_or_a_new_tree_is_pushed(self) -> None:
+        self.pushed(self.answers(pull=False), moved=True)
+        self.pushed(self.answers(), moved=True, content="content at v1.2.0\n")
+        self.assertEqual(self.written(), ["PATCH repos/o/r/pulls/7"])
+        self.pushed(self.answers(), moved=False, content="content at v1.2.0\n")
+        seed = self.root / "seed"
+        commit(seed, "feat: an empty commit, so the base moves and the tree doesn't")
+        git(seed, "push", "-q", str(self.remote), "main")
+        self.pushed(self.answers(), moved=True, content="content at v1.2.0\n")
+        self.assertEqual(git(self.remote, "rev-parse", f"{self.BRANCH}^"), git(self.remote, "rev-parse", "main"))
+
+    def test_a_branch_someone_else_moved_is_rebuilt(self) -> None:
+        self.pushed(self.answers(pull=False), moved=True)
+        ours, base = self.head(), git(self.remote, "rev-parse", "main").strip()
+        for parents in ((ours,), (base, ours), (ours, base)):
+            with self.subTest(parents=parents):
+                flags = [flag for parent in parents for flag in ("-p", parent)]
+                theirs = git(self.remote, "commit-tree", f"{ours}^{{tree}}", *flags, "-m", "chore: theirs").strip()
+                git(self.remote, "update-ref", self.BRANCH, theirs)
+                self.pushed(self.answers(), moved=True)
+
+    def test_a_head_that_cannot_be_read_is_pushed_with_a_warning(self) -> None:
+        self.pushed(self.answers(pull=False), moved=True)
+        for unread in ("GET repos/o/r/git/ref/heads/fleet/sync", "GET repos/o/r/git/commits/"):
+            with self.subTest(unread=unread):
+                done = self.pushed({path: answer for path, answer in self.answers().items() if not path.startswith(unread)}, moved=True, run=unread)
+                self.assertIn("::warning::Couldn't read fleet/sync's head commit", done.stdout)
+
+    def test_a_refused_update_leaves_the_branch_for_the_next_run_to_move_and_ask(self) -> None:
+        self.pushed(self.answers(pull=False), moved=True)
+        before = self.head()
+        done = self.push({path: answer for path, answer in self.answers().items() if not path.startswith("PATCH ")}, content="content at v1.2.0\n")
+        self.assertEqual((done.returncode, self.head(), (self.root / "output").read_text(encoding="utf-8")), (1, before, ""))
+        self.pushed(self.answers(), moved=True, content="content at v1.2.0\n")
+
+    def test_a_refused_push_leaves_the_new_title_and_the_next_run_pushes_and_asks(self) -> None:
+        self.pushed(self.answers(pull=False), moved=True)
+        before = self.head()
+        hook = write(self.remote, "hooks/pre-receive", "#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        done = self.push(self.answers(), content="content at v1.2.0\n")
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("pre-receive hook declined", done.stderr)
+        self.assertEqual(self.written(), ["PATCH repos/o/r/pulls/7"])
+        self.assertEqual((self.head(), (self.root / "output").read_text(encoding="utf-8")), (before, ""))
+        hook.unlink()
+        self.pushed(self.answers(), moved=True, content="content at v1.2.0\n")
+        self.ask({"POST repos/o/r/issues/7/comments": {}}, CODEX_TRIGGER_TOKEN="codex-token")
+        self.assertEqual(self.written(), ["POST repos/o/r/issues/7/comments"])
+
+    def test_the_dry_run_prints_the_comment_and_reads_no_token(self) -> None:
+        for action, asks in (("sync", True), ("migration", False)):
+            with self.subTest(action=action):
+                done = self.run_step("Dry run", {"ACTION": action, "TITLE": "a title"}, {})
+                self.assertEqual((done.returncode, self.calls()), (0, []), done.stdout + done.stderr)
+                self.assertEqual("(dry run) would comment on the pull request: @codex review\n" in done.stdout, asks, done.stdout)
+        self.assertNotIn("TOKEN", self.steps["Dry run"])
 
 
 class ChecksWorkflow(unittest.TestCase):
