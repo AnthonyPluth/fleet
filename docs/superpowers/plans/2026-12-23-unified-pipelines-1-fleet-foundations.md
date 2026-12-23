@@ -16,8 +16,8 @@
 - Model: Opus at `xhigh` effort for every task (#159's policy; each touches a workflow, a secret, or rules agents follow).
 - `fleet_tools` imports only the standard library. No comments or docstrings in Python. Python 3.11 syntax.
 - After changing anything a sync ships: `poetry run fleet sync --self`, and commit what it writes.
-- Locally, run the test modules the task names (`PYTHONPATH=tests poetry run python -m unittest <modules>`), `poetry run fleet self-check`, ruff and mypy on changed files, and zizmor on changed workflows. CI runs the full suite.
-- Every pull request adds `changelog.d/<name>.md`. **None is `kind: breaking` and no title has `!`**: a major stops the content sync and turns it into a migration by hand. Check with `poetry run fleet release check --base origin/main --title "<title>"`.
+- Locally, run the test modules the task names (`PYTHONPATH=tests poetry run python -m unittest <modules>`), `poetry run fleet self-check`, and `make lint self-check workflows plugin` once before pushing: that is `make check` without its full test run, which the owner leaves to CI.
+- Every pull request adds `changelog.d/<name>.md`. **Only task 5 is `kind: breaking`, with `!` in its title**, as `AGENTS.md` requires for a change to an existing block and as #168 did. It lands last, so the apps meet one major, by hand, together with their clean-up. A second breaking one is a mistake. Check with `poetry run fleet release check --base origin/main --title "<title>"`.
 - Draft first, `@codex review` after every push, ready once green.
 
 ## Order
@@ -28,14 +28,14 @@
 | 2 | Codex on the content pull request | #158 | `feat: ask Codex to review the content pull request` | added, minor | now | 1 |
 | 3 | Review caller example | #166 | `docs: show the agent review caller with its label filter and concurrency` | changed, patch | now | 1 |
 | 4 | Model policy in `CLAUDE.md` | #159 | `feat: sync one model policy into CLAUDE.md` | added, minor | 2 | 2, and the three app pull requests below |
-| 5 | Shared rules | #160 | `feat: carry four more shared rules in the mistakes block` | added, minor | 4 | 4 |
-| 6 | fleet carries its own skills | #164 | `feat: vendor fleet's skills and agents into its own tree` | added, minor | 5 | 5 |
+| 6 | fleet carries its own skills | #164 | `feat: vendor fleet's skills and agents into its own tree` | added, minor | 4 | 4 |
 | 7 | Templates | #161 | `feat: vendor the pull request and issue templates` | added, minor | 6 | 6 |
 | 8 | Deep-scan skill | #162 | `feat: add the deep-scan skill` | added, minor | 7 | 7 |
+| 5 | Shared rules | #160 | `feat!: carry four more shared rules in the mistakes block` | breaking, major | 8 | 8, and its release after 8's |
 
 - **Tasks 1, 2 and 3 can be written in parallel.** They share only `docs/adopting.md`, in different sections.
-- **Tasks 4 to 8 run one at a time.** Each rewrites the fixture consumers through `sync --self`, so two in parallel conflict, or merge cleanly and break `main`. Task 6 comes before task 7, the reverse of the design's 2.2, because task 7 uses the self-vendoring task 6 builds.
-- **"After" means merged, not released.** No task reads a released fleet. The `Release` workflow runs one at a time and covers every merge since the last tag, so quick merges may ship as one version. That is fine: none is breaking.
+- **Tasks 4, 6, 7, 8 and 5 run one at a time, in that order.** Each rewrites the fixture consumers through `sync --self`, so two in parallel conflict, or merge cleanly and break `main`. Task 6 comes before task 7, the reverse of the design's 2.2, because task 7 uses the self-vendoring task 6 builds.
+- **"After" means merged, not released.** No task reads a released fleet. The `Release` workflow runs one at a time and covers every merge since the last tag, so quick merges may ship as one version. That is fine for all but task 5: merge it only once task 8's release is out, so the earlier ones reach the apps as a minor.
 
 ### Why task 1 waits for #121
 
@@ -49,17 +49,18 @@ Every "Agent review" run in fleet ends in `startup_failure`, so no "Second revie
 | Task | In that content pull request | Until the app's clean-up (Runway#657, Waypoint#1021, Darkroom#786) |
 | --- | --- | --- |
 | 4 | The policy, added at the end of `## Model routing` in `CLAUDE.md` | **Conflicts with the app's own text** in Runway ("cheapest model") and Waypoint ("Sonnet wherever it can") |
-| 5 | Four more items in the mistakes block | Said twice, in agreement |
 | 7 | The app's three templates, replaced | `AGENTS.md` may name a section of the old template |
 | 8 | `fleet-deep-scan` | Waypoint has two deep-scan skills that agree |
+| 5 | None: it is a major, so `sync.yml` opens a migration issue instead | Nothing changes. The clean-up runs `fleet sync --to <the major>` and removes the app's own copies in the same pull request, so no rule is ever said twice |
 
-**The conflict in task 4 is avoided by order.** Runway#653, Waypoint#1019 and Darkroom#780 replace each app's section with the exact words of the block and depend on nothing. Merge all three before task 4 merges. The block then repeats the same words until the clean-up removes the app's copy. They are Sonnet tasks by their own issues, and the only app work this plan needs; the clean-ups come after task 8's content pull requests.
+**The conflict in task 4 is avoided by order.** Runway#653, Waypoint#1019 and Darkroom#780 replace each app's section with the exact words of the block and depend on nothing. Merge all three before task 4 merges. The block then repeats the same words until the clean-up removes the app's copy. They are Sonnet tasks by their own issues, and the only app work this plan needs; the clean-ups come with task 5's major.
 
 ## What the issues get wrong today
 
 | Issue | Stale or impossible | Do instead |
 | --- | --- | --- |
 | #159 | "`agent-task` SKILL.md: the same two bullets, and a test". Since #168 the skill says the app's `CLAUDE.md` decides the model | Leave the skill alone. Skip that scope item and its test |
+| #160 | `kind: added`. It adds rules to a block every app has, which `AGENTS.md` calls breaking, and Darkroom has no rule of its own about tests that share the database | `kind: breaking`, and `feat!:` |
 | #160 | "`tests/test_sync_agents.py` as it stands". It pins the item list | Extend `SHARED_MISTAKES` |
 | #161 | #168 made the skill follow the repository's template, its own list being the fallback. The template and that list must still match | As the issue says |
 | #161 | `tests/test_sync_workflow.py` holds that a sync writes nothing under `.github/` | Narrow it to `.github/workflows/` (task 7) |
@@ -239,7 +240,8 @@ class DocumentedCallerTest(unittest.TestCase):
 - [ ] **Step 1: Extend `SHARED_MISTAKES`** with `"Private data in logs"`, `"Personal data in the repository"`, `"Time zones"`, `"Tests that share the database"`, in that order. Run the module. Expected: `test_mistakes_lists_the_shared_items_each_with_its_parenthesis` fails.
 - [ ] **Step 2: Add the four items** after "Verification that doesn't cover the change", in the issue's words. `test_nothing_app_specific_in_the_blocks` forbids "Postgres" and app names, so keep them out. Each parenthesis starts `human-judged: ` or `partly checked: `.
 - [ ] **Step 3: `poetry run fleet sync --self`,** then update the block's list in `docs/adopting.md`.
-- [ ] **Step 4: Run the module and `fleet self-check`.** Expected: pass. Commit.
+- [ ] **Step 4: The fragment** is `kind: breaking` and says what an app does: move its pins to this major, run `fleet sync --to vX.Y.Z`, then trim its own copies as Runway#657, Waypoint#1021 and Darkroom#786 describe.
+- [ ] **Step 5: Run the module, `fleet self-check` and `fleet release check` with the title.** Expected: pass. Commit.
 
 ### Task 6: fleet carries its own skills and agents (#164)
 
@@ -316,4 +318,4 @@ In `SyncWritesNoWorkflow`, `changed_by_a_sync` and its two callers compare `.git
 
 ## Afterwards
 
-The apps, in this order: merge the content pull requests, then Runway#657, Waypoint#1021 and Darkroom#786. The next plan covers tasks 3.1 to 3.6 of the design.
+The apps: merge the content pull requests for tasks 4, 6, 7 and 8. Then one pull request per app moves it to task 5's major, syncs, and does its clean-up: Runway#657, Waypoint#1021, Darkroom#786. The next plan covers tasks 3.1 to 3.6 of the design.
