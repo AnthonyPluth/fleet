@@ -4,6 +4,8 @@ import subprocess
 import unittest
 from typing import Any
 
+from test_checks_workflows import snippets
+
 from fleet_tools import agent_review as ar
 from fleet_tools import cli, self_check
 
@@ -590,6 +592,36 @@ class SelfTestTest(unittest.TestCase):
         self.assertIn('if [ "$HEAD_REPO" = "$REPO" ]; then', source)
         self.assertIn("diff -u expected.tsv ran-in.tsv", source)
         self.assertNotRegex(source.split("run: |", 1)[1], r"\$\{\{")
+
+
+class DocumentedCallerTest(unittest.TestCase):
+    def setUp(self) -> None:
+        found = [text for _, text in snippets() if "/.github/workflows/agent-review.yml@" in text]
+        self.assertEqual(len(found), 1)
+        self.text = found[0]
+
+    def condition(self) -> str:
+        found = re.search(r"^    if: >-\n((?:      .*\n)+)", job_source(self.text, "review"), re.MULTILINE)
+        assert found, "the example's job has no folded `if:`"
+        return " ".join(line.strip() for line in found.group(1).splitlines())
+
+    def concurrency(self) -> Node:
+        job = mapping(mapping(mapping(self_check.parse(self.text))["jobs"])["review"])
+        self.assertIn("concurrency", job)
+        return mapping(job["concurrency"])
+
+    def test_only_a_trigger_label_or_removing_keep_draft_starts_the_job(self) -> None:
+        self.assertEqual(self.condition(), (
+            "!contains(fromJSON('[\"labeled\", \"unlabeled\"]'), github.event.action) || "
+            "(github.event.action == 'unlabeled' && github.event.label.name == 'keep-draft') || "
+            "(contains(fromJSON('[\"security\", \"safety-critical\"]'), github.event.label.name) && "
+            "(github.event.action == 'labeled' || github.event.sender.login == github.repository_owner))"))
+
+    def test_a_label_event_never_cancels(self) -> None:
+        self.assertEqual(self.concurrency()["cancel-in-progress"],
+                         "${{ !contains(fromJSON('[\"labeled\", \"unlabeled\"]'), github.event.action) }}")
+        for part in ("github.event.pull_request.number", "'keep-draft'", "'label'", "'push'"):
+            self.assertIn(part, self.concurrency()["group"])
 
 
 class FindingOutcomesSelfTestTest(unittest.TestCase):

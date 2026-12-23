@@ -197,6 +197,14 @@ permissions: {}
 
 jobs:
   review:
+    if: >-
+      !contains(fromJSON('["labeled", "unlabeled"]'), github.event.action) ||
+      (github.event.action == 'unlabeled' && github.event.label.name == 'keep-draft') ||
+      (contains(fromJSON('["security", "safety-critical"]'), github.event.label.name) &&
+       (github.event.action == 'labeled' || github.event.sender.login == github.repository_owner))
+    concurrency:
+      group: agent-review-pr-${{ github.event.pull_request.number }}-${{ github.event.action == 'unlabeled' && github.event.label.name == 'keep-draft' && 'keep-draft' || contains(fromJSON('["labeled", "unlabeled"]'), github.event.action) && 'label' || 'push' }}
+      cancel-in-progress: ${{ !contains(fromJSON('["labeled", "unlabeled"]'), github.event.action) }}
     permissions:
       contents: read           # main's instructions and the pull request's code
       pull-requests: write     # the comment
@@ -218,6 +226,8 @@ jobs:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 ```
+
+The job's `if:` lets a label event through only for a trigger label (`security` or `safety-critical`; removing one, only when the repository owner does it) or for removing `keep-draft`, which starts the merge gate again: any other label starts nothing, so an app that sets `second-review-labels` names the same labels here. The `concurrency:` group is per pull request and per kind of event: a push cancels the review of the push before it, while a label run is never cancelled once it is running (a newer label event waits for it), so the review a label asked for always finishes.
 
 An app that sets `second-review-paths` also adds `.github/agent-review/invariants.md`: a numbered list of the app's invariants, each with the test or rule that holds it (fleet's own is the example). Without it, a risky pull request's second review is an `error` status naming the file. The labels `safety-critical` and `security` must exist in the repository.
 
