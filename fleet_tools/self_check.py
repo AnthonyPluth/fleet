@@ -538,7 +538,7 @@ def check_risky_callers(source: str) -> list[str]:
     patterns = block.group(1).splitlines() if block else []
     callers = [(WORKFLOWS / caller).as_posix() for caller in RISKY_CALLERS]
     return [f"{(WORKFLOWS / REVIEW_CALLER).as_posix()}: second-review-always doesn't list {caller}, which runs with a write "
-            "token on main's copy: add it to the block, so a change to it always gets the second review"
+            "token: add it to the block, so a change to it always gets the second review"
             for caller in callers if agent_review.listed(caller, patterns) is None]
 
 
