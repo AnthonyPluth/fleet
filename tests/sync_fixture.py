@@ -55,7 +55,7 @@ def label(source: Path = WAYPOINT) -> str:
 
 def expected() -> list[str]:
     shipped = vendor.render(vendor.working_tree(ROOT), label())
-    return sorted([agents_md.AGENTS, agents_md.VERSION_FILE.as_posix(), marketplace.SETTINGS.as_posix(),
+    return sorted([*agents_md.FILES, agents_md.VERSION_FILE.as_posix(), marketplace.SETTINGS.as_posix(),
                    *(target.as_posix() for target in shipped)])
 
 
@@ -72,8 +72,10 @@ def build(out: Path, pins: str, content: str, source: Path = WAYPOINT) -> Path:
         path.write_text(text, encoding="utf-8")
     (workflows / "sync.yml").write_text(SYNC_CALLER.replace("# PINS", f"# {pins}").replace(release.FIXTURE_COMMIT, own),
                                         encoding="utf-8")
-    agents = out / agents_md.AGENTS
-    agents.write_text(agents_md.sync(agents.read_text(encoding="utf-8"), agents_md.sections(), content)[0], encoding="utf-8")
+    for file in agents_md.FILES:
+        shipped = agents_md.in_file(agents_md.sections(), file)
+        text = (out / file).read_text(encoding="utf-8")
+        (out / file).write_text(agents_md.sync(text, shipped, content, file)[0], encoding="utf-8")
     for target, vendored in vendor.render(vendor.working_tree(ROOT), content).items():
         path = out / target
         path.parent.mkdir(parents=True, exist_ok=True)

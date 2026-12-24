@@ -22,7 +22,9 @@ def unstamped(root: Path) -> None:
     plugin.mkdir(parents=True)
     (plugin / "plugin.json").write_text('{"name": "fleet", "version": "0.0.0"}\n', encoding="utf-8")
     shutil.copytree(cli.ROOT / agents_md.SECTIONS, root / agents_md.SECTIONS)
-    (root / "AGENTS.md").write_text(agents_md.sync("# Agent guide\n", agents_md.sections(), None)[0], encoding="utf-8")
+    for file in agents_md.FILES:
+        shipped = agents_md.in_file(agents_md.sections(), file)
+        (root / file).write_text(agents_md.sync("# Guide\n", shipped, None, file)[0], encoding="utf-8")
     (root / "docs").mkdir()
     (root / "docs" / "adopting.md").write_text("# Adopting fleet\n\n```sh\ntools/fleet sync --to vX.Y.Z\n```\n", encoding="utf-8")
 
@@ -59,6 +61,39 @@ class Repo:
 class FleetItselfTest(unittest.TestCase):
     def test_fleets_own_workflows_pass(self) -> None:
         self.assertEqual(self_check.check(cli.ROOT), [])
+
+
+class OwnBlocksTest(unittest.TestCase):
+    def test_fleets_own_claude_md_must_equal_the_section(self) -> None:
+        repo = Repo(self)
+        path = repo.root / "CLAUDE.md"
+        clean = path.read_text(encoding="utf-8")
+        self.assertEqual(self_check.check(repo.root), [])
+        for case, text, error in (
+            ("one character", clean.replace("Opus is the default.", "Opus is the default!"),
+             "CLAUDE.md: the model-routing block differs from agents-md/sections/model-routing.md; edit the section, never the "
+             "block, then `poetry run fleet sync --self`"),
+            ("a version", clean.replace("begin model-routing", "begin model-routing v6.0.0"),
+             "CLAUDE.md: the model-routing block's marker carries v6.0.0; fleet's own markers carry no version (`poetry run "
+             "fleet sync --self` writes them)"),
+            ("no block", "# Guide\n",
+             "CLAUDE.md: the model-routing block is missing; fleet ships it (agents-md/sections/model-routing.md)"),
+            ("a broken marker", clean.replace("<!-- fleet:end model-routing -->\n", ""),
+             "CLAUDE.md: the model-routing block is never closed (`<!-- fleet:end model-routing -->`)"),
+        ):
+            with self.subTest(case=case):
+                path.write_text(text, encoding="utf-8")
+                self.assertEqual(self_check.check(repo.root), [error])
+        path.unlink()
+        self.assertEqual(self_check.check(repo.root), ["CLAUDE.md: missing"])
+
+    def test_a_block_in_the_wrong_file_fails(self) -> None:
+        repo = Repo(self)
+        path = repo.root / "AGENTS.md"
+        policy = agents_md.render(agents_md.sections()["model-routing"], None)
+        path.write_text(path.read_text(encoding="utf-8") + f"\n{policy}\n", encoding="utf-8")
+        self.assertEqual(self_check.check(repo.root), ["AGENTS.md: the model-routing block isn't one fleet ships for this file "
+                                                       "(starting-work, working-in-a-container, mistakes, git-and-prs)"])
 
 
 class FleetRefTest(unittest.TestCase):

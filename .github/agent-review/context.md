@@ -1,6 +1,6 @@
 ## fleet
 
-fleet is the shared agent build safeguards of three apps (Darkroom, Waypoint and Runway): reusable GitHub Actions workflows, the `fleet` command (`fleet_tools/`, standard library only), the Claude Code plugin and the shared `AGENTS.md` blocks. The apps call it by pinned reference, so every change here is a change to three repositories' CI, and a workflow or script change is the riskiest kind: read `AGENTS.md`'s "Rules" closely, "The fleet-ref convention" and "fleet follows the stricter convention" above all.
+fleet is the shared agent build safeguards of three apps (Darkroom, Waypoint and Runway): reusable GitHub Actions workflows, the `fleet` command (`fleet_tools/`, standard library only), the Claude Code plugin and the shared `AGENTS.md` and `CLAUDE.md` blocks. The apps call it by pinned reference, so every change here is a change to three repositories' CI, and a workflow or script change is the riskiest kind: read `AGENTS.md`'s "Rules" closely, "The fleet-ref convention" and "fleet follows the stricter convention" above all.
 
 ## Private data here
 

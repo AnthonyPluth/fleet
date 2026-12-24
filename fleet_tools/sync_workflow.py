@@ -159,7 +159,7 @@ def release_notes(fleet: Path) -> list[str]:
 def pull_request_body(found: Plan, changelog: str, later: Sequence[str] = (), added: Unfolded | None = None) -> str:
     where = ", ".join(f"`{name}`" for name in found.files)
     return (f"Syncs fleet's content from {found.content} to {found.pin}, the version the workflow pins carry ({where}): "
-            "the `AGENTS.md` blocks between the fleet markers, the vendored `.claude/` files and `tools/fleet`, and "
+            "the `AGENTS.md` and `CLAUDE.md` blocks between the fleet markers, the vendored `.claude/` files and `tools/fleet`, and "
             f"`.fleet/version` (the version, and the pins' commit `{found.commit}`, which `tools/fleet` runs fleet at). "
             "Nothing outside the markers and nothing under `.github/workflows/` changes: Dependabot "
             "bumps the pins, and this pull request follows each bump.\n\n"
@@ -173,10 +173,10 @@ def issue_body(found: Plan, changelog: str, later: Sequence[str] = (), added: Un
     where = ", ".join(f"`{name}`" for name in found.files)
     return (f"The workflow pins ({where}) are at {found.pin} and the content (`.fleet/version`) at {found.content}: "
             "another major version. fleet's sync workflow doesn't cross a major, because a major release changes an "
-            "input, a status name or an `AGENTS.md` block in a way the app has to adapt to first.\n\n"
+            "input, a status name or an `AGENTS.md` or `CLAUDE.md` block in a way the app has to adapt to first.\n\n"
             "Read the CHANGELOG entries below, make the changes they ask for, then sync the content by hand from fleet "
             f"at the pins' version: `uvx --from \"git+https://github.com/AnthonyPluth/fleet@{found.commit}\" fleet sync "
-            f"--to {found.pin}` (the pins' commit, so `.fleet/version` gets it too), and commit `AGENTS.md`, "
+            f"--to {found.pin}` (the pins' commit, so `.fleet/version` gets it too), and commit `AGENTS.md`, `CLAUDE.md`, "
             "`.fleet/version` and the vendored files together. "
             "`fleet drift` fails until they match; this issue is done when it passes.\n\n"
             f"## CHANGELOG {found.content} → {found.pin}\n\n{changelog_between(changelog, found.content, found.pin, later, added)}")

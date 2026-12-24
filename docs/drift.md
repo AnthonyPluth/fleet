@@ -67,6 +67,7 @@ Since then the owner changed the review policy for every app: Codex reviews ever
 | "Git and PRs" | Open a PR for every change | Open a PR only when asked | Every change | Every push to `main` releases, so all work lands through PRs |
 | "Git and PRs" readiness | Merge gate; Codex comments instead of the review | Merge gate including Agent review | Merge gate including "Agent review" and, on a risky pull request, "Second review" | The planned review gate (above); Waypoint decides in WP-REVIEW-DECISION |
 | Screenshots bullet | `docs/src/assets/screenshots/` | `screenshots/`, `make screenshots` | Stays app text in "Git and PRs" | Two layouts |
+| "Model routing" (`CLAUDE.md`) | Sonnet wherever it can | The cheapest model that can | Opus by default, Sonnet only for mechanical edits, as a `CLAUDE.md` block | The owner's one policy; Claude Code loads `CLAUDE.md` by itself |
 
 ## Agent review (`FLEET-REVIEW`)
 

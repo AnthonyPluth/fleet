@@ -934,7 +934,7 @@ jobs:
 
   # The content sync (FLEET-SYNC) in dry run on fixture consumers built from this commit (fixture implies dry-run: no
   # App, no push, no pull request, no issue, no comment), one case each from the acceptance criteria: pins a minor ahead
-  # of the content, which must change exactly the AGENTS.md blocks, the vendored files and .fleet/version and nothing
+  # of the content, which must change exactly the fleet blocks, the vendored files and .fleet/version and nothing
   # under .github/workflows/, and whose log prints the Codex request a real run would comment; pins equal to the
   # content, which does nothing; pins a major ahead, which is the migration issue. Each case's fixture differs, so the
   # calls land in distinct concurrency groups. The called job asks for `issues: write`, so the caller grants it.
@@ -997,7 +997,7 @@ jobs:
           [ "$MINOR_TITLE" = "chore: fleet content v1.1.0" ] || { echo "::error::The pull request's title is '$MINOR_TITLE'"; exit 1; }
           base64 -d <<< "$MINOR_CHANGED" | sort > changed.txt
           python3 -E -s tests/sync_fixture.py --expected | sort > expected.txt
-          if ! diff -u expected.txt changed.txt; then echo "::error::The sync commit's files aren't exactly the AGENTS blocks, the vendored files and .fleet/version"; exit 1; fi
+          if ! diff -u expected.txt changed.txt; then echo "::error::The sync commit's files aren't exactly the fleet blocks, the vendored files and .fleet/version"; exit 1; fi
           if grep -q '^\.github/workflows/' changed.txt; then echo "::error::The sync changed a workflow"; exit 1; fi
           if ! { [ "$EQUAL" = none ] && [ -z "$EQUAL_TITLE" ]; }; then echo "::error::Pins equal to the content gave $EQUAL ($EQUAL_TITLE), not none"; exit 1; fi
           [ "$MAJOR" = migration ] || { echo "::error::Pins a major ahead gave $MAJOR, not migration"; exit 1; }
