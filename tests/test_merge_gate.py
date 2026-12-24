@@ -79,15 +79,19 @@ def changed_file(filename: str, patch: str) -> Json:
     return {"filename": filename, "patch": patch}
 
 
+def timeline(converted: bool = False, total: int = 12) -> Json:
+    return {"totalCount": total, "nodes": [{"__typename": "ConvertToDraftEvent"}] if converted else []}
+
+
 def ready_state(
-    draft: bool = True, head: str = SHA, labels: tuple[str, ...] = (), converted: int = 0, body: str | None = "## What\n"
+    items: object, draft: bool = True, head: str = SHA, labels: tuple[str, ...] = (), body: str | None = "## What\n"
 ) -> Json:
     pull_request: Json = {
         "isDraft": draft,
         "headRefOid": head,
         "body": body,
         "labels": {"nodes": [{"name": name} for name in labels]},
-        "timelineItems": {"totalCount": converted},
+        "timelineItems": items,
     }
     return {"data": {"repository": {"pullRequest": pull_request}}}
 
@@ -174,7 +178,7 @@ class Gate:
         self.record("issues__N__comments", comments)
 
     def ready_state(self, **state: Any) -> None:
-        self.record("graphql__ReadyState", ready_state(**state))
+        self.record("graphql__ReadyState", ready_state(**{"items": timeline(), **state}))
 
     def pyprojects(self, *texts: str) -> None:
         for stale in self.answers.glob("contents__pyproject.toml*.json"):
@@ -954,12 +958,44 @@ class AutoReadyTest(unittest.TestCase):
         self.assertIn(f"#{NUMBER} is no longer a draft.", result.stdout)
 
     def test_one_someone_converted_to_draft_is_theirs_to_mark_ready(self) -> None:
+        for total in (0, 1, 12):
+            gate = Gate(self)
+            gate.draft(items=timeline(converted=True, total=total))
+            result = gate.run()
+            self.assertEqual(result.posted, PASSED)
+            self.assertEqual(result.marked_ready, [], total)
+            self.assertIn(f"Not marking #{NUMBER} ready for review: someone converted it to draft", result.stdout)
+
+    def test_a_count_of_the_timeline_is_not_a_conversion(self) -> None:
+        for total in (0, 1, 12, 400):
+            gate = Gate(self)
+            gate.draft(items=timeline(total=total))
+            result = gate.run()
+            self.assertEqual(result.posted, PASSED)
+            self.assertEqual(result.marked_ready, [READY], total)
+            self.assertNotIn("someone converted it", result.stdout)
+
+    def test_the_conversion_is_asked_for_as_an_event_not_a_count(self) -> None:
         gate = Gate(self)
-        gate.draft(converted=1)
-        result = gate.run()
-        self.assertEqual(result.posted, PASSED)
-        self.assertEqual(result.marked_ready, [])
-        self.assertIn(f"Not marking #{NUMBER} ready for review: someone converted it to draft", result.stdout)
+        gate.draft()
+        asked = gate.run().calls
+        query = next(word for call in asked for word in call if "query ReadyState" in word)
+        self.assertIn("timelineItems(first: 1, itemTypes: [CONVERT_TO_DRAFT_EVENT]) { nodes { __typename } }", query)
+        self.assertNotIn("Count", query)
+
+    def test_an_answer_that_does_not_show_the_conversions_leaves_it_a_draft(self) -> None:
+        unreadable: list[object] = [
+            None, {}, {"totalCount": 0}, {"totalCount": 0, "nodes": None}, {"nodes": {}}, {"nodes": [None]}, {"nodes": [{}]},
+            {"nodes": ["ConvertToDraftEvent"]}, {"nodes": [{"__typename": "LabeledEvent"}]},
+        ]
+        for items in unreadable:
+            gate = Gate(self)
+            gate.draft(items=items)
+            result = gate.run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.posted, PASSED)
+            self.assertEqual(result.marked_ready, [], items)
+            self.assertIn(f"::warning::Couldn't read #{NUMBER} again, so it stays a draft", result.stdout)
 
     def test_it_flips_a_pull_request_at_most_once(self) -> None:
         gate = Gate(self)
@@ -970,7 +1006,7 @@ class AutoReadyTest(unittest.TestCase):
         again = gate.run()
         self.assertEqual(again.posted, PASSED)
         self.assertEqual((again.marked_ready, again.reads_of("ReadyState")), ([], 0))
-        gate.draft(converted=1)
+        gate.draft(items=timeline(converted=True))
         self.assertEqual(gate.run().marked_ready, [])
 
     def test_a_failed_flip_is_a_warning_and_keeps_the_verdict(self) -> None:
