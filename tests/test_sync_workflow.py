@@ -497,6 +497,7 @@ class Bodies(unittest.TestCase):
         body = sync_workflow.body(found, CHANGELOG)
         for phrase in ("from v1.0.0 to v1.2.0", "`.github/workflows/merge-gate.yml`, `.github/workflows/sync.yml`",
                        "nothing under `.github/workflows/` changes", "fleet-bot", "`fleet/sync`",
+                       "the `AGENTS.md` and `CLAUDE.md` blocks between the fleet markers",
                        "## CHANGELOG v1.0.0 → v1.2.0", "- A third thing.", "- A second thing."):
             self.assertIn(phrase, body)
         self.assertNotIn("first release", body)
@@ -544,6 +545,7 @@ class SyncWritesNoWorkflow(unittest.TestCase):
         self.assertEqual(changed, sync_fixture.expected())
         self.assertFalse(any(path.startswith(".github/") for path in changed))
         self.assertIn("AGENTS.md", changed)
+        self.assertIn("CLAUDE.md", changed)
         self.assertIn(".fleet/version", changed)
 
     def test_the_sync_never_writes_under_github_workflows(self) -> None:
@@ -556,7 +558,7 @@ class SyncWritesNoWorkflow(unittest.TestCase):
     def test_nothing_a_sync_writes_lives_under_github(self) -> None:
         shipped = vendor.shipped_at(VERSION, own=True)
         assert shipped
-        for target in [*shipped, Path(agents_md.AGENTS), agents_md.VERSION_FILE]:
+        for target in [*shipped, *map(Path, agents_md.FILES), agents_md.VERSION_FILE]:
             self.assertNotEqual(target.parts[0], ".github", target)
         for source in vendor.FILES.values():
             self.assertNotEqual(source.parts[0], ".github", source)
@@ -573,9 +575,9 @@ class Fixture(unittest.TestCase):
         pinned, problems = drift.pins(root)
         self.assertEqual((problems, pinned), ([], {"v1.1.0": [".github/workflows/merge-gate.yml", ".github/workflows/sync.yml"]}))
         self.assertEqual((root / ".fleet/version").read_text(encoding="utf-8"), f"v1.0.0\n{BUILT}\n")
-        text = (root / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertEqual({block.version for block in agents_md.blocks(text)}, {"v1.0.0"})
-        self.assertEqual(len(agents_md.blocks(text)), len(agents_md.ORDER))
+        blocks = [block for file in agents_md.FILES for block in agents_md.blocks((root / file).read_text(encoding="utf-8"), file=file)]
+        self.assertEqual({block.version for block in blocks}, {"v1.0.0"})
+        self.assertEqual([block.name for block in blocks], list(agents_md.ORDER))
         for target, vendored in (vendor.shipped_at(VERSION, own=True) or {}).items():
             with self.subTest(target=target):
                 self.assertIn("vendored from fleet v1.0.0 ", (root / target).read_text(encoding="utf-8"))
@@ -1172,7 +1174,7 @@ class ChecksWorkflow(unittest.TestCase):
                     env["FIXTURE_COMMIT"] = ""
                 done = self.run_step("fleet drift", root, env)
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-                self.assertIn("fleet drift: no drift: 4 AGENTS.md blocks", done.stdout)
+                self.assertIn("fleet drift: no drift: 4 AGENTS.md blocks, 1 CLAUDE.md block, ", done.stdout)
                 self.assertIn(f".fleet/version at {VERSION} (commit {BUILT})", done.stdout)
 
     def test_expect_drift_inverts_the_drift_step_only(self) -> None:

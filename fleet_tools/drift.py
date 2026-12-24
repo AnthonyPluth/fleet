@@ -7,8 +7,8 @@ from pathlib import Path
 
 from fleet_tools import agents_md, config, identity, marketplace, vendor
 
-HELP = ("check that the consumer's fleet content is fleet's: every AGENTS.md block byte-equal to fleet's at the version "
-        "in its marker, every vendored plugin file byte-equal to fleet's at .fleet/version, fleet's marketplace in "
+HELP = ("check that the consumer's fleet content is fleet's: every AGENTS.md and CLAUDE.md block byte-equal to fleet's at "
+        "the version in its marker, every vendored plugin file byte-equal to fleet's at .fleet/version, fleet's marketplace in "
         ".claude/settings.json (when it declares one) at that version's tag, one version across the markers and "
         ".fleet/version, that version within the workflow pins, and .fleet/version's commit (line 2, which tools/fleet "
         "runs) the one the pins at that version name. Content at this fleet's own commit is read from this fleet's "
@@ -73,30 +73,33 @@ def is_own(content: agents_md.Content | None, version: str, own: str | None) -> 
             and content.commit == own)
 
 
-def check_blocks(text: str, content: agents_md.Content | None = None,
-                 own: str | None = None) -> tuple[list[agents_md.Block], list[str]]:
-    found = agents_md.blocks(text)
+def check_blocks(text: str, content: agents_md.Content | None = None, own: str | None = None,
+                 file: str = agents_md.AGENTS) -> tuple[list[agents_md.Block], list[str]]:
+    found = agents_md.blocks(text, file=file)
     problems = []
-    cache: dict[str, dict[str, agents_md.Section] | None] = {}
+    versions = {block.version for block in found}
+    if not found and file != agents_md.AGENTS and content:
+        versions = {content.version}
+    cache = {}
+    for version in versions:
+        at = agents_md.sections_at(version, is_own(content, version, own))
+        cache[version] = None if at is None else agents_md.in_file(at, file)
     for block in found:
-        if block.version not in cache:
-            cache[block.version] = agents_md.sections_at(block.version, is_own(content, block.version, own))
         shipped = cache[block.version]
         if shipped is None:
-            problems.append(f"{agents_md.AGENTS}: can't read fleet's {block.name} block at {block.version} from "
+            problems.append(f"{file}: can't read fleet's {block.name} block at {block.version} from "
                             f"{identity.describe(agents_md.ROOT)}; run fleet drift from fleet at {block.version}")
         elif block.name not in shipped:
-            problems.append(f"{agents_md.AGENTS}: fleet {block.version} has no {block.name} block")
+            problems.append(f"{file}: fleet {block.version} has no {block.name} block for this file")
         elif text[block.body_start:block.body_end] != shipped[block.name].body:
-            problems.append(f"{agents_md.AGENTS}: the {block.name} block differs from fleet's at {block.version}; edit "
+            problems.append(f"{file}: the {block.name} block differs from fleet's at {block.version}; edit "
                             f"it in fleet (agents-md/sections/{block.name}.md), not here, or run `fleet sync`")
     present = {block.name for block in found}
-    versions = {block.version for block in found}
     for version in sorted(versions, key=agents_md.version_key):
-        shipped = cache.get(version)
+        shipped = cache[version]
         for name in [] if shipped is None else shipped:
             if name not in present:
-                problems.append(f"{agents_md.AGENTS}: no {name} block (fleet sync --to {version} inserts it)")
+                problems.append(f"{file}: no {name} block (fleet sync --to {version} inserts it)")
     return found, problems
 
 
@@ -111,20 +114,22 @@ def read_version_file(root: Path) -> tuple[agents_md.Content | None, str | None]
 
 
 def drift(root: Path, own: str | None = None) -> tuple[list[str], str]:
-    problems = []
-    path = root / agents_md.AGENTS
-    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    problems: list[str] = []
     parsed, version_problem = read_version_file(root)
     own = own if own is not None else identity.commit(agents_md.ROOT)
-    try:
-        found, block_problems = check_blocks(text, parsed, own)
-    except agents_md.MarkerError as error:
-        return [str(error)], ""
-    problems += block_problems
-    if not path.is_file():
-        problems.append(f"{agents_md.AGENTS} doesn't exist (fleet sync writes its blocks)")
-    elif not found:
-        problems.append(f"{agents_md.AGENTS} has no fleet block (fleet sync inserts them)")
+    found: dict[str, list[agents_md.Block]] = {}
+    for file in agents_md.FILES:
+        path = root / file
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        try:
+            found[file], block_problems = check_blocks(text, parsed, own, file)
+        except agents_md.MarkerError as error:
+            return [*problems, str(error)], ""
+        problems += block_problems
+        if file == agents_md.AGENTS and not path.is_file():
+            problems.append(f"{file} doesn't exist (fleet sync writes its blocks)")
+        elif file == agents_md.AGENTS and not found[file]:
+            problems.append(f"{file} has no fleet block (fleet sync inserts them)")
     content: str | None = parsed.version if parsed else None
     commit: str | None = parsed.commit if parsed else None
     if version_problem:
@@ -132,11 +137,12 @@ def drift(root: Path, own: str | None = None) -> tuple[list[str], str]:
     if content and commit is None and agents_md.needs_commit(content):
         problems.append(f"{agents_md.VERSION_FILE.as_posix()} names no commit for {content} on its line 2, which "
                         f"tools/fleet runs fleet at; run `fleet sync --to {content}` from fleet at {content}, which writes it")
-    versions = {block.version for block in found} | ({content} if content else set())
+    versions = {block.version for each in found.values() for block in each} | ({content} if content else set())
     if len(versions) > 1:
-        where = [f"{block.name} {block.version}" for block in found if block.version != content]
+        where = [f"{file} " + ", ".join(f"{block.name} {block.version}" for block in each if block.version != content)
+                 for file, each in found.items() if any(block.version != content for block in each)]
         problems.append(f"fleet content is at more than one version: {agents_md.VERSION_FILE.as_posix()} {content}, "
-                        f"{agents_md.AGENTS} {', '.join(where)}; run `fleet sync` at one version")
+                        f"{', '.join(where)}; run `fleet sync` at one version")
     vendored = 0
     if content:
         vendored, vendor_problems = vendor.check(root, content, is_own(parsed, content, own))
@@ -160,8 +166,8 @@ def drift(root: Path, own: str | None = None) -> tuple[list[str], str]:
             problems.append(f"fleet content {content} {why} the workflow pin {pin} in {', '.join(pinned[pin])}")
         pins_text = ", ".join(sorted(pinned, key=agents_md.version_key)) if pinned else "none"
         at = f"{content} (commit {commit})" if commit else f"{content} (no commit: fleet {content} wrote none)"
-        summary = (f"{len(found)} AGENTS.md blocks, {vendored} vendored files and {agents_md.VERSION_FILE.as_posix()} at "
-                   f"{at}; "
+        blocks = [f"{len(each)} {file} block" + ("s" if len(each) != 1 else "") for file, each in found.items() if each]
+        summary = (f"{', '.join(blocks)}, {vendored} vendored files and {agents_md.VERSION_FILE.as_posix()} at {at}; "
                    f"fleet workflow pins: {pins_text}")
     return problems, summary
 

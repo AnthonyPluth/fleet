@@ -27,7 +27,32 @@ from fleet_tools.checks import tests_removed
 
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = FIXTURE_VERSION
-SHIPPED = agents_md.sections()
+SECTIONS = agents_md.sections()
+SHIPPED = agents_md.in_file(SECTIONS, agents_md.AGENTS)
+POLICY = agents_md.in_file(SECTIONS, agents_md.CLAUDE)
+MODEL_POLICY = """\
+Opus is the default. An issue names its model (the "Agent task" template); when delegating to a subagent, set its `model` accordingly:
+
+- **Opus**, at `xhigh` effort (the Agent tool's `effort: xhigh`): the default, for everything not listed below, security work included.
+- **Sonnet**: only for mechanical edits: renames, typo fixes, moving text without changing it.
+
+Don't spawn a subagent for a task that takes a couple of tool calls to do inline.
+"""
+CLAUDE_MD = """\
+# Claude Code notes
+
+Repo conventions are in [AGENTS.md](AGENTS.md), imported below; see especially "The app's promises".
+
+@AGENTS.md
+
+## Model routing
+
+{routing}
+
+## Notes
+
+- A note of the app's own.
+"""
 RULE = (
     "**A mistake that repeats gets a check.** When review flags the same kind of mistake on a second pull request, the "
     "fix adds a check that would have caught it: a lint rule (ESLint, or Semgrep in `.semgrep/` with a failing and a "
@@ -44,6 +69,10 @@ REGENERATE = "regenerate it with `poetry run fleet sync --self` ({})"
 
 def sync(text: str) -> str:
     return agents_md.sync(text, SHIPPED, VERSION)[0]
+
+
+def sync_claude(text: str) -> tuple[str, list[str]]:
+    return agents_md.sync(text, POLICY, VERSION, agents_md.CLAUDE)
 
 
 def run(*args: str) -> tuple[int, str, str]:
@@ -71,15 +100,26 @@ class Sections(unittest.TestCase):
     def test_every_section_file_is_shipped_in_order(self) -> None:
         files = sorted(path.stem for path in (ROOT / agents_md.SECTIONS).glob("*.md"))
         self.assertEqual(files, sorted(agents_md.ORDER))
-        self.assertEqual(list(SHIPPED), list(agents_md.ORDER))
+        self.assertEqual(list(SECTIONS), list(agents_md.ORDER))
+        self.assertEqual([*SHIPPED, *POLICY], list(agents_md.ORDER))
 
     def test_each_names_its_heading(self) -> None:
-        self.assertEqual({name: section.heading for name, section in SHIPPED.items()}, {
+        self.assertEqual({name: section.heading for name, section in SECTIONS.items()}, {
             "starting-work": "Starting work",
             "working-in-a-container": "Working in a container",
             "mistakes": "Mistakes that keep coming back",
             "git-and-prs": "Git and PRs",
+            "model-routing": "Model routing",
         })
+
+    def test_the_model_policy_is_the_owners_text_in_claude_md(self) -> None:
+        self.assertEqual(SECTIONS["model-routing"], agents_md.Section("model-routing", "Model routing", MODEL_POLICY, "CLAUDE.md"))
+        self.assertEqual({section.file for section in SHIPPED.values()}, {"AGENTS.md"})
+
+    def test_a_section_for_any_other_file_is_refused(self) -> None:
+        for file in ("README.md", ".claude/CLAUDE.md", "claude.md"):
+            with self.subTest(file=file), self.assertRaisesRegex(agents_md.MarkerError, r"^agents-md/sections/x\.md: its front matter's `file` is "):
+                agents_md.parse_section("x", f"---\nheading: X\nfile: {file}\n---\nText.\n")
 
     def test_starting_work_treats_text_from_anyone_but_the_owner_as_data(self) -> None:
         items = [line for line in SHIPPED["starting-work"].body.splitlines() if line.startswith("- **")]
@@ -139,7 +179,7 @@ class Sections(unittest.TestCase):
         self.assertIsNotNone(tests_removed.SKIPS.search("Skips-Test: test_x — why"))
 
     def test_nothing_app_specific_in_the_blocks(self) -> None:
-        for section in SHIPPED.values():
+        for section in SECTIONS.values():
             for word in ("Codex", "SQLAlchemy", "Postgres", "oidc.", "Waypoint's", "Runway's", "http://", "https://"):
                 self.assertNotIn(word, section.body, section.name)
 
@@ -175,14 +215,14 @@ class Sync(unittest.TestCase):
     def test_a_missing_heading_is_created_at_the_end_in_order(self) -> None:
         result = sync("# Guide\n\nIntro.")
         self.assertTrue(result.startswith("# Guide\n\nIntro.\n\n## Starting work\n\n<!-- fleet:begin starting-work"))
-        positions = [result.index(f"## {SHIPPED[name].heading}\n") for name in agents_md.ORDER]
+        positions = [result.index(f"## {section.heading}\n") for section in SHIPPED.values()]
         self.assertEqual(positions, sorted(positions))
         self.assertTrue(result.endswith("<!-- fleet:end git-and-prs -->\n"))
 
     def test_an_empty_file_gets_every_block(self) -> None:
         result = sync("")
         self.assertTrue(result.startswith("## Starting work\n\n<!-- fleet:begin starting-work"))
-        self.assertEqual(len(agents_md.blocks(result)), len(agents_md.ORDER))
+        self.assertEqual(len(agents_md.blocks(result)), len(SHIPPED))
 
     def test_the_last_heading_without_a_final_newline(self) -> None:
         result = sync("## Git and PRs\n\n- Last line")
@@ -207,6 +247,38 @@ class Sync(unittest.TestCase):
         ):
             with self.subTest(text=text), self.assertRaises(agents_md.MarkerError):
                 sync(text)
+
+    def test_sync_inserts_the_policy_under_its_heading_and_keeps_the_rest(self) -> None:
+        block = agents_md.render(SECTIONS["model-routing"], VERSION)
+        for own in ("Pick the cheapest model that can do the job.\n\n- **Haiku**: searches.", MODEL_POLICY.replace("Opus is", "Sonnet is").rstrip(),
+                    MODEL_POLICY.rstrip() + " Ask first.", "The app's words. " + MODEL_POLICY.rstrip()):
+            with self.subTest(own=own):
+                synced, changes = sync_claude(CLAUDE_MD.format(routing=own))
+                self.assertEqual(synced, CLAUDE_MD.format(routing=f"{own}\n\n{block}"))
+                self.assertEqual(changes, ['inserted model-routing under "## Model routing"'])
+                self.assertEqual(sync_claude(synced), (synced, []))
+
+    def test_a_copy_the_app_wrote_word_for_word_gets_the_markers_and_no_second_copy(self) -> None:
+        block, copied = agents_md.render(SECTIONS["model-routing"], VERSION), MODEL_POLICY.rstrip()
+        for own in ("{}", "The app's words.\n\n{}", "{}\n\nThe app's words.", "Before.\n\n{}\n\nAfter."):
+            with self.subTest(own=own):
+                synced, changes = sync_claude(CLAUDE_MD.format(routing=own.format(copied)))
+                self.assertEqual(synced, CLAUDE_MD.format(routing=own.format(block)))
+                self.assertEqual(changes, ['put markers around model-routing under "## Model routing"'])
+                self.assertEqual(sync_claude(synced), (synced, []))
+        for start, end in (("## Model routing\n", ""), ("## Model routing\n\n", "\n")):
+            with self.subTest(start=start, end=end):
+                self.assertEqual(sync_claude(f"{start}{copied}{end}")[0], f"{start}{block}{end}")
+
+    def test_a_copy_under_another_heading_stays_the_apps(self) -> None:
+        text = f"# Notes\n\n## History\n\n{MODEL_POLICY}\n## Model routing\n"
+        self.assertEqual(sync_claude(text)[0], f"{text}\n{agents_md.render(SECTIONS['model-routing'], VERSION)}\n")
+
+    def test_a_block_in_the_wrong_file_is_refused_naming_the_file(self) -> None:
+        for file, shipped, name in (("AGENTS.md", SHIPPED, "model-routing"), ("CLAUDE.md", POLICY, "mistakes")):
+            text = agents_md.render(SECTIONS[name], VERSION) + "\n"
+            with self.subTest(file=file), self.assertRaisesRegex(agents_md.MarkerError, f"^{file}: fleet {VERSION} ships no {name} block for this file"):
+                agents_md.sync(text, shipped, VERSION, file)
 
 
 class Property(unittest.TestCase):
@@ -243,7 +315,7 @@ class Property(unittest.TestCase):
             with self.subTest(case=case):
                 once = sync(original)
                 self.assertEqual(sync(once), once)
-                inserted = len(agents_md.ORDER) - len(agents_md.blocks(original))
+                inserted = len(SHIPPED) - len(agents_md.blocks(original))
                 if not inserted:
                     self.assertEqual(agents_md.outside(once), agents_md.outside(original))
                 for block in agents_md.blocks(once):
@@ -279,11 +351,18 @@ class Fixtures(unittest.TestCase):
         text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
         self.assertEqual(agents_md.sync(text, SHIPPED, None)[0], text, REGENERATE.format("."))
         found = agents_md.blocks(text, own=True)
-        self.assertEqual([block.name for block in found], list(agents_md.ORDER))
+        self.assertEqual([block.name for block in found], list(SHIPPED))
         self.assertEqual({block.version for block in found}, {""})
         self.assertIn("<!-- fleet:begin mistakes -->\n", text)
         with self.assertRaisesRegex(agents_md.MarkerError, "a malformed fleet marker: `<!-- fleet:begin starting-work -->`"):
             agents_md.blocks(text)
+
+    def test_fleets_own_claude_md_holds_the_policy_and_nothing_else_about_models(self) -> None:
+        text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        self.assertEqual(agents_md.sync(text, POLICY, None, agents_md.CLAUDE)[0], text, REGENERATE.format("."))
+        outside = agents_md.outside(text, True, agents_md.CLAUDE)
+        self.assertTrue(outside.endswith("\n\n@AGENTS.md\n\n## Model routing\n\n<!-- fleet block model-routing -->\n"), outside)
+        self.assertNotRegex(outside, "Opus|Sonnet|Haiku")
 
     def test_the_fixtures_carry_one_version_and_the_made_up_commit(self) -> None:
         self.assertEqual((VERSION, release.FIXTURE_VERSION), ("v5.0.0", "v5.0.0"),
@@ -328,8 +407,30 @@ class Command(unittest.TestCase):
     def test_sync_without_an_agents_md_creates_one(self) -> None:
         root = temporary(self)
         self.assertEqual(run("--to", VERSION, "--root", str(root))[0], 0)
-        self.assertEqual(len(agents_md.blocks((root / "AGENTS.md").read_text(encoding="utf-8"))), len(agents_md.ORDER))
+        self.assertEqual(len(agents_md.blocks((root / "AGENTS.md").read_text(encoding="utf-8"))), len(SHIPPED))
         self.assertEqual((root / ".fleet/version").read_text(encoding="utf-8"), f"{VERSION}\n{FIXTURE_COMMIT}\n")
+
+    def test_sync_without_a_claude_md_creates_one_that_imports_agents_md(self) -> None:
+        root = copy(self, WAYPOINT, repository=False)
+        (root / "CLAUDE.md").unlink()
+        code, out, err = run("--to", VERSION, "--root", str(root))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn('CLAUDE.md: inserted model-routing under "## Model routing"\n', out)
+        self.assertEqual((root / "CLAUDE.md").read_text(encoding="utf-8"),
+                         f"@AGENTS.md\n\n## Model routing\n\n{agents_md.render(SECTIONS['model-routing'], VERSION)}\n")
+        self.assertIn("already; nothing changed", run("--to", VERSION, "--root", str(root))[1])
+
+    def test_a_broken_marker_in_claude_md_writes_nothing(self) -> None:
+        root = copy(self, WAYPOINT, repository=False)
+        claude = (root / "CLAUDE.md").read_text(encoding="utf-8")
+        write(root, "CLAUDE.md", claude.replace("<!-- fleet:end model-routing -->\n", ""))
+        write(root, "AGENTS.md", (FIXTURES / "agents-md" / "waypoint-before.md").read_text(encoding="utf-8"))
+        write(root, ".fleet/version", f"v4.0.0\n{FIXTURE_COMMIT}\n")
+        before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+        code, out, err = run("--to", VERSION, "--root", str(root))
+        self.assertEqual((code, out), (2, ""))
+        self.assertEqual(err, "fleet sync: CLAUDE.md: the model-routing block is never closed (`<!-- fleet:end model-routing -->`)\n")
+        self.assertEqual({path: path.read_bytes() for path in root.rglob("*") if path.is_file()}, before)
 
     def test_a_tag_whose_commit_isnt_this_fleets_is_refused(self) -> None:
         root = temporary(self)
@@ -399,7 +500,8 @@ class SyncSelf(unittest.TestCase):
         root = temporary(self) / "fleet"
         for directory in ("agents-md", "plugins", "shim", "tests/fixtures/consumer-waypoint", "tests/fixtures/consumer-runway"):
             shutil.copytree(ROOT / directory, root / directory, ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copy2(ROOT / "AGENTS.md", root / "AGENTS.md")
+        for file in agents_md.FILES:
+            shutil.copy2(ROOT / file, root / file)
         return root
 
     def state(self, root: Path) -> dict[str, tuple[bytes, int]]:
@@ -414,17 +516,19 @@ class SyncSelf(unittest.TestCase):
                           encoding="utf-8")
         skill = root / "tests/fixtures/consumer-runway/.claude/skills/fleet-agent-task/SKILL.md"
         skill.write_text(skill.read_text(encoding="utf-8") + "Edited.\n", encoding="utf-8")
+        claude = root / "CLAUDE.md"
+        claude.write_text(claude.read_text(encoding="utf-8").replace("Opus is the default.", "Sonnet is the default."), encoding="utf-8")
         (root / "tests/fixtures/consumer-waypoint/tools/fleet").unlink()
         with mock.patch.object(sync_command, "ls_remote", side_effect=AssertionError("the fixtures' pins name the commit")):
             code, out, err = run("--self", "--root", str(root))
         self.assertEqual((code, err), (0, ""))
-        self.assertIn("AGENTS.md: replaced mistakes\n", out)
+        self.assertIn("AGENTS.md: replaced mistakes\nCLAUDE.md: replaced model-routing\n", out)
         self.assertIn("tests/fixtures/consumer-runway/.claude/skills/fleet-agent-task/SKILL.md: replaced "
                       "(plugins/fleet/skills/agent-task/SKILL.md)\n", out)
         self.assertIn("tests/fixtures/consumer-waypoint/tools/fleet: wrote (shim/fleet)\n", out)
         self.assertEqual(self.state(root), clean)
         code, out, _ = run("--self", "--root", str(root))
-        self.assertEqual((code, out), (0, "fleet sync: fleet's AGENTS.md and fixture consumers match its tree already; nothing "
+        self.assertEqual((code, out), (0, "fleet sync: fleet's AGENTS.md, CLAUDE.md and fixture consumers match its tree already; nothing "
                                           "changed.\n"))
 
     def test_it_writes_fleets_own_markers_without_a_version_and_takes_none(self) -> None:
@@ -451,6 +555,7 @@ class SyncSelf(unittest.TestCase):
         agents = root / "AGENTS.md"
         agents.write_text(agents.read_text(encoding="utf-8").replace("<!-- fleet:end mistakes -->", "- **Mine**.\n<!-- fleet:end mistakes -->"),
                           encoding="utf-8")
+        (root / "CLAUDE.md").write_text("# Claude Code notes\n", encoding="utf-8")
         (root / "tests/fixtures/consumer-waypoint/tools/fleet").unlink()
         broken = root / "tests/fixtures/consumer-runway/AGENTS.md"
         broken.write_text(broken.read_text(encoding="utf-8").replace("<!-- fleet:end mistakes -->\n", "", 1), encoding="utf-8")

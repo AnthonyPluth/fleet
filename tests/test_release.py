@@ -90,7 +90,8 @@ class FleetItselfTest(unittest.TestCase):
         self.assertEqual(snippets["docs/adopting.md"], {release.PLACEHOLDER})
         self.assertEqual(snippets["docs/review-mining.md"], {release.PLACEHOLDER})
         self.assertEqual(set().union(*snippets.values()), {release.PLACEHOLDER})
-        found = agents_md.blocks((ROOT / "AGENTS.md").read_text(encoding="utf-8"), own=True)
+        found = [block for file in agents_md.FILES
+                 for block in agents_md.blocks((ROOT / file).read_text(encoding="utf-8"), True, file)]
         self.assertEqual(sorted(block.name for block in found), sorted(agents_md.ORDER))
         self.assertEqual({block.version for block in found}, {""})
 

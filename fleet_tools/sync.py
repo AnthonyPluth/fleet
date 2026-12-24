@@ -5,7 +5,7 @@ from pathlib import Path
 
 from fleet_tools import agents_md, config, drift, identity, marketplace, release, vendor
 
-HELP = ("sync fleet's content into the consumer at this fleet's commit: AGENTS.md's fleet blocks (replaced, or "
+HELP = ("sync fleet's content into the consumer at this fleet's commit: the AGENTS.md and CLAUDE.md blocks (replaced, or "
         "inserted under their heading; nothing outside the markers changes), the vendored plugin files (.claude/skills/"
         "fleet-*, .claude/agents/fleet-reviewer.md, .claude/agents/fleet-dev.md, .claude/hooks/fleet-session-start.sh, "
         "tools/fleet), the ref of fleet's "
@@ -13,7 +13,7 @@ HELP = ("sync fleet's content into the consumer at this fleet's commit: AGENTS.m
         "(the version, and the commit its tag points at, which tools/fleet runs fleet at: taken from the workflow pins at "
         "that version, else from `git ls-remote` of the tag, or given as --commit). That commit must be this fleet's "
         "own; --to gives the version the markers, the notes and .fleet/version carry. --self syncs fleet's own "
-        "checkout instead: its AGENTS.md blocks, whose markers carry no version, and its fixture consumers")
+        "checkout instead: its AGENTS.md and CLAUDE.md blocks, whose markers carry no version, and its fixture consumers")
 REPOSITORY = "https://github.com/AnthonyPluth/fleet"
 INSTALL = 'uvx --from "git+https://github.com/AnthonyPluth/fleet@<commit>" fleet'
 
@@ -69,17 +69,32 @@ def check_own(version: str, commit: str, source: str) -> None:
                         f"{version}` from fleet at {commit}, whose content it ships")
 
 
+def plan_blocks(root: Path, shipped: dict[str, agents_md.Section], version: str | None) -> tuple[dict[Path, str], list[str]]:
+    texts, report = {}, []
+    for file in agents_md.FILES:
+        path = root / file
+        missing = agents_md.IMPORT if file == agents_md.CLAUDE else ""
+        text = path.read_text(encoding="utf-8") if path.is_file() else missing
+        synced, changes = agents_md.sync(text, agents_md.in_file(shipped, file), version, file)
+        if changes:
+            texts[path] = synced
+        report += [f"{file}: {change}" for change in changes]
+    return texts, report
+
+
+def write_blocks(texts: dict[Path, str]) -> None:
+    for path, text in texts.items():
+        path.write_text(text, encoding="utf-8")
+
+
 def sync(root: Path, version: str, fleet: Path | None = None, commit: str | None = None) -> list[str]:
     fleet = fleet or agents_md.ROOT
-    path = root / agents_md.AGENTS
-    text = path.read_text(encoding="utf-8") if path.is_file() else ""
-    synced, changes = agents_md.sync(text, agents_md.sections(fleet), version)
+    texts, report = plan_blocks(root, agents_md.sections(fleet), version)
     commit = resolve_commit(root, version, commit)
     settings, moved = marketplace.plan(root, version)
     vendored = vendor.sync(root, version, vendor.render(vendor.working_tree(fleet), version))
-    if synced != text:
-        path.write_text(synced, encoding="utf-8")
-    report = [f"{agents_md.AGENTS}: {change}" for change in changes] + vendored
+    write_blocks(texts)
+    report += vendored
     marketplace.write(root, settings)
     report += moved
     version_file = root / agents_md.VERSION_FILE
@@ -93,12 +108,9 @@ def sync(root: Path, version: str, fleet: Path | None = None, commit: str | None
 
 
 def sync_self(root: Path) -> list[str]:
-    path = root / agents_md.AGENTS
-    if not path.is_file() or not (root / agents_md.SECTIONS).is_dir():
+    if not (root / agents_md.AGENTS).is_file() or not (root / agents_md.SECTIONS).is_dir():
         raise SyncError(f"{root} isn't fleet's checkout (it needs {agents_md.AGENTS} and {agents_md.SECTIONS.as_posix()}/)")
-    text = path.read_text(encoding="utf-8")
-    synced, changes = agents_md.sync(text, agents_md.sections(root), None)
-    report = [f"{agents_md.AGENTS}: {change}" for change in changes]
+    texts, report = plan_blocks(root, agents_md.sections(root), None)
     consumers = release.consumers(root)
     labels = {}
     for consumer in consumers:
@@ -106,11 +118,10 @@ def sync_self(root: Path) -> list[str]:
         if parsed is None:
             raise SyncError(f"{consumer.relative_to(root).as_posix()}: {problem}")
         labels[consumer] = parsed.version
-    snapshot = release.Snapshot(root, [Path(agents_md.AGENTS), *(each.relative_to(root) for consumer in consumers
-                                                                 for each in consumer.rglob("*"))])
+    snapshot = release.Snapshot(root, [*map(Path, agents_md.FILES), *(each.relative_to(root) for consumer in consumers
+                                                                      for each in consumer.rglob("*"))])
     try:
-        if synced != text:
-            path.write_text(synced, encoding="utf-8")
+        write_blocks(texts)
         for consumer in consumers:
             where = consumer.relative_to(root).as_posix()
             try:
@@ -132,7 +143,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--commit", metavar="SHA", help="the commit the tag --to points at, for .fleet/version (default: the "
                         "workflow pins' at that version, else the tag's from `git ls-remote`)")
     parser.add_argument("--self", action="store_true", help="fleet's own checkout instead of a consumer: its AGENTS.md "
-                        "blocks, with no version in their markers, and its fixture consumers (tests/fixtures/consumer-*) "
+                        "and CLAUDE.md blocks, with no version in their markers, and its fixture consumers (tests/fixtures/consumer-*) "
                         "from its own tree, each at the version its markers and .fleet/version already carry (the "
                         f"fixtures' is frozen at {release.FIXTURE_VERSION})")
 
@@ -174,6 +185,6 @@ def run_self(args: argparse.Namespace) -> int:
         return 2
     for change in changes:
         print(change)
-    print(f"fleet sync: {root.name}'s AGENTS.md and fixture consumers match its tree" + ("" if changes else " already; "
-          "nothing changed") + ".")
+    print(f"fleet sync: {root.name}'s AGENTS.md, CLAUDE.md and fixture consumers match its tree"
+          + ("" if changes else " already; nothing changed") + ".")
     return 0

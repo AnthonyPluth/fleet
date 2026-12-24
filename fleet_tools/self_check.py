@@ -9,7 +9,7 @@ from fleet_tools import agent_review, release
 
 HELP = ("check fleet's own conventions: no release stamp anywhere (no VERSION file, no FLEET_REF in a workflow, "
         f"plugin.json's and pyproject.toml's version the constant {release.UNVERSIONED}, the snippets in docs/ at the "
-        f"placeholder {release.PLACEHOLDER}, fleet's own AGENTS.md blocks with no version in their markers and equal to "
+        f"placeholder {release.PLACEHOLDER}, fleet's own AGENTS.md and CLAUDE.md blocks with no version in their markers and equal to "
         "agents-md/sections/), fleet's checkouts at the workflow's own commit behind their guard step, the self-test's "
         "calls, the agent review's environment on its two review jobs only, fleet's callers with a write token among the "
         "paths its second review always reads, the changelog (CHANGELOG.md frozen at "

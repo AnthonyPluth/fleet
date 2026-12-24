@@ -2,8 +2,8 @@ name: Checks
 
 # The reusable fleet checks (FLEET-SYNC): `fleet checks` over the consumer (with `--commits <base>..<head>` on a pull
 # request, so the commit trailers, the removed or skipped tests and the added images are checked too; plain on main)
-# and `fleet drift` (the AGENTS.md blocks, the vendored files and .fleet/version against fleet's, and that version
-# within the workflow pins). It replaces each app's own `fleet-checks` job. `contents: read` only, no secrets.
+# and `fleet drift` (the AGENTS.md and CLAUDE.md blocks, the vendored files and .fleet/version against fleet's, and that
+# version within the workflow pins). It replaces each app's own `fleet-checks` job. `contents: read` only, no secrets.
 #
 # The tools run from fleet at this workflow's own commit (inputs.fleet-ref || job.workflow_sha, the fleet-ref
 # convention), never from a ref the pull request names: a pull request could otherwise pick which fleet checks it. The
@@ -68,7 +68,7 @@ jobs:
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: '[ -n "$FLEET_REF_INPUT" ] || [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::job.workflow_sha is ''${WORKFLOW_SHA:0:40}'', not a commit: this runner doesn''t report the commit of the workflow it runs. Update the runner, or pass fleet-ref."; exit 1; }; echo "fleet at ${FLEET_REF_INPUT:-$WORKFLOW_SHA}"'
 
-      # fleet at the pinned ref: the tools, and, with its history and tags, the AGENTS.md sections and plugin files of
+      # fleet at the pinned ref: the tools, and, with its history and tags, the blocks' sections and plugin files of
       # every released version, which fleet drift compares the consumer's content against.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:

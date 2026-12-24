@@ -35,7 +35,6 @@ MARKUP_START = re.compile(r"(?:[-*+]|[0-9]+[.)]|#{1,6})(?:\s|$)")
 PLUGIN = Path("plugins/fleet/.claude-plugin/plugin.json")
 PYPROJECT = Path("pyproject.toml")
 ADOPTING = Path("docs/adopting.md")
-AGENTS = Path("AGENTS.md")
 UNRELEASED = "## [Unreleased]"
 PLACEHOLDER = "vX.Y.Z"
 VERSION_PATTERN = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
@@ -347,31 +346,38 @@ def check(root: Path) -> list[str]:
         errors.append(f"{ADOPTING.as_posix()}: missing")
     for doc in docs(root):
         errors.extend(adopting_errors((root / doc).read_text(encoding="utf-8"), doc))
-    agents = read(root, AGENTS)
-    if agents is None:
-        errors.append(f"{AGENTS.as_posix()}: missing")
-    else:
-        errors.extend(agents_errors(root, agents))
+    errors.extend(agents_errors(root))
     return errors
 
 
-def agents_errors(root: Path, text: str) -> list[str]:
+def agents_errors(root: Path) -> list[str]:
     try:
-        found = agents_md.blocks(text, own=True)
         shipped = agents_md.sections(root)
     except agents_md.MarkerError as error:
         return [str(error)]
     except OSError as error:
         return [f"{agents_md.SECTIONS.as_posix()}: can't be read ({error.strerror or error})"]
+    errors = []
+    for file in agents_md.FILES:
+        text = read(root, Path(file))
+        errors += [f"{file}: missing"] if text is None else file_errors(text, agents_md.in_file(shipped, file), file)
+    return errors
+
+
+def file_errors(text: str, shipped: dict[str, agents_md.Section], file: str) -> list[str]:
+    try:
+        found = agents_md.blocks(text, True, file)
+    except agents_md.MarkerError as error:
+        return [str(error)]
     names = [block.name for block in found]
-    errors = [f"{AGENTS.as_posix()}: the {name} block is missing; fleet ships it (agents-md/sections/{name}.md)"
-              for name in agents_md.ORDER if name not in names]
-    errors += [f"{AGENTS.as_posix()}: the {name} block isn't one fleet ships ({', '.join(agents_md.ORDER)})"
-               for name in names if name not in agents_md.ORDER]
-    errors += [f"{AGENTS.as_posix()}: the {block.name} block's marker carries {block.version}; fleet's own markers carry "
+    errors = [f"{file}: the {name} block is missing; fleet ships it (agents-md/sections/{name}.md)"
+              for name in shipped if name not in names]
+    errors += [f"{file}: the {name} block isn't one fleet ships for this file ({', '.join(shipped)})"
+               for name in names if name not in shipped]
+    errors += [f"{file}: the {block.name} block's marker carries {block.version}; fleet's own markers carry "
                "no version (`poetry run fleet sync --self` writes them)"
                for block in found if block.version]
-    errors += [f"{AGENTS.as_posix()}: the {block.name} block differs from agents-md/sections/{block.name}.md; edit the "
+    errors += [f"{file}: the {block.name} block differs from agents-md/sections/{block.name}.md; edit the "
                "section, never the block, then `poetry run fleet sync --self`"
                for block in found if block.name in shipped and text[block.body_start:block.body_end] != shipped[block.name].body]
     return errors

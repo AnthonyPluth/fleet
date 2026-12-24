@@ -61,7 +61,7 @@ class Clean(unittest.TestCase):
                 code, out, err = run(copy(self, fixture, repository=False))
                 self.assertEqual((code, err), (0, ""))
                 vendored = len(vendor.shipped_at(VERSION, own=True) or {})
-                self.assertEqual(out, f"fleet drift: no drift: 4 AGENTS.md blocks, {vendored} vendored files and "
+                self.assertEqual(out, f"fleet drift: no drift: 4 AGENTS.md blocks, 1 CLAUDE.md block, {vendored} vendored files and "
                                       f".fleet/version at {VERSION} (commit {FIXTURE_COMMIT}); "
                                       f"fleet workflow pins: {VERSION}.\n")
 
@@ -88,6 +88,12 @@ class Clean(unittest.TestCase):
                 problems, _ = drift.drift(root, FIXTURE_COMMIT)
                 missing = f".fleet/version names no commit for {content} on its line 2"
                 self.assertEqual(any(problem.startswith(missing) for problem in problems), needs, problems)
+
+    def test_the_apps_own_text_in_claude_md_passes(self) -> None:
+        root = copy(self, WAYPOINT, repository=False)
+        path = root / "CLAUDE.md"
+        path.write_text("Before.\n\n" + path.read_text(encoding="utf-8") + "\n- **Haiku**: the app's own line.\n", encoding="utf-8")
+        self.assertEqual(run(root)[0], 0, run(root)[2])
 
     def test_any_edit_outside_the_blocks_passes(self) -> None:
         rng = random.Random(4)
@@ -152,7 +158,44 @@ class Drifted(unittest.TestCase):
         problems = self.problems(root)
         self.assertIn(f"fleet content is at more than one version: .fleet/version {older(VERSION)}, AGENTS.md "
                       f"starting-work {VERSION}, working-in-a-container {VERSION}, mistakes {VERSION}, git-and-prs "
-                      f"{VERSION}; run `fleet sync` at one version", problems)
+                      f"{VERSION}, CLAUDE.md model-routing {VERSION}; run `fleet sync` at one version", problems)
+
+    def test_an_edited_or_missing_model_policy_fails(self) -> None:
+        differs = (f"CLAUDE.md: the model-routing block differs from fleet's at {VERSION}; edit it in fleet "
+                   "(agents-md/sections/model-routing.md), not here, or run `fleet sync`")
+        missing = f"CLAUDE.md: no model-routing block (fleet sync --to {VERSION} inserts it)"
+        text = (WAYPOINT / "CLAUDE.md").read_text(encoding="utf-8")
+        for case, changed, problem in (("edited", text.replace("Opus is the default.", "Sonnet is the default."), differs),
+                                       ("no block", "# Claude Code notes\n", missing), ("no file", None, missing)):
+            with self.subTest(case=case):
+                root = copy(self, WAYPOINT, repository=False)
+                if changed is None:
+                    (root / "CLAUDE.md").unlink()
+                else:
+                    write(root, "CLAUDE.md", changed)
+                self.assertEqual(self.problems(root), [problem])
+
+    def test_a_block_in_the_wrong_file_fails(self) -> None:
+        root = copy(self, WAYPOINT, repository=False)
+        policy = agents_md.render(agents_md.sections()["model-routing"], VERSION)
+        write(root, "AGENTS.md", (root / "AGENTS.md").read_text(encoding="utf-8") + f"\n{policy}\n")
+        self.assertEqual(self.problems(root), [f"AGENTS.md: fleet {VERSION} has no model-routing block for this file"])
+
+    def test_a_marker_version_that_differs_in_claude_md_alone_fails(self) -> None:
+        root = copy(self, WAYPOINT, repository=False)
+        path = root / "CLAUDE.md"
+        path.write_text(path.read_text(encoding="utf-8").replace(f"model-routing {VERSION}", "model-routing v0.0.1"), encoding="utf-8")
+        self.assertIn(f"fleet content is at more than one version: .fleet/version {VERSION}, CLAUDE.md model-routing v0.0.1; run "
+                      "`fleet sync` at one version", self.problems(root))
+
+    def test_a_broken_marker_in_claude_md_is_reported_with_what_agents_md_has_wrong(self) -> None:
+        root = copy(self, WAYPOINT, repository=False)
+        write(root, "AGENTS.md", (root / "AGENTS.md").read_text(encoding="utf-8").replace("<!-- fleet:end mistakes -->", "x\n<!-- fleet:end mistakes -->"))
+        write(root, "CLAUDE.md", "<!-- fleet:begin model-routing -->\n")
+        problems = self.problems(root)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(problems[0].startswith("AGENTS.md: the mistakes block differs"), problems)
+        self.assertEqual(problems[1], "CLAUDE.md: a malformed fleet marker: `<!-- fleet:begin model-routing -->`")
 
     def test_markers_at_two_versions_fail(self) -> None:
         root = copy(self, WAYPOINT, repository=False)
@@ -290,7 +333,7 @@ class OtherVersions(unittest.TestCase):
     def fleet(self) -> Path:
         root = temporary(self) / "fleet"
         for name, section in agents_md.sections().items():
-            front = f"---\nheading: {section.heading}\n---\n"
+            front = f"---\nheading: {section.heading}\nfile: {section.file}\n---\n"
             write(root, f"agents-md/sections/{name}.md", front + section.body.replace("Layout", "Old layout"))
         git(root, "init", "-q", "-b", "main")
         commit(root, "chore: an older fleet")
@@ -299,8 +342,10 @@ class OtherVersions(unittest.TestCase):
 
     def consumer(self, fleet: Path, sections: dict[str, agents_md.Section], at: str) -> Path:
         root = copy(self, WAYPOINT, repository=False)
-        path = root / "AGENTS.md"
-        path.write_text(agents_md.sync(path.read_text(encoding="utf-8"), sections, "v0.0.5")[0], encoding="utf-8")
+        for file in agents_md.FILES:
+            path = root / file
+            shipped = agents_md.in_file(sections, file)
+            path.write_text(agents_md.sync(path.read_text(encoding="utf-8"), shipped, "v0.0.5", file)[0], encoding="utf-8")
         write(root, ".fleet/version", f"v0.0.5\n{at}\n")
         pin(root, "v0.0.5")
         workflow = root / PIN_FILE
@@ -320,6 +365,25 @@ class OtherVersions(unittest.TestCase):
             self.assertEqual(drift.drift(root)[0], ["AGENTS.md: the mistakes block differs from fleet's at v0.0.5; edit "
                                                     "it in fleet (agents-md/sections/mistakes.md), not here, or run "
                                                     "`fleet sync`"])
+
+    def test_content_from_before_the_policy_needs_no_claude_md(self) -> None:
+        fleet = self.fleet()
+        root = self.consumer(fleet, agents_md.sections(fleet), FIXTURE_COMMIT)
+        (root / "CLAUDE.md").unlink()
+        with mock.patch.object(agents_md, "ROOT", fleet):
+            self.assertEqual(drift.drift(root)[0], ["CLAUDE.md: no model-routing block (fleet sync --to v0.0.5 inserts it)"])
+            git(fleet, "rm", "-q", "agents-md/sections/model-routing.md")
+            for section in sorted((fleet / agents_md.SECTIONS).glob("*.md")):
+                section.write_text(section.read_text(encoding="utf-8").replace("file: AGENTS.md\n", ""), encoding="utf-8")
+            commit(fleet, "chore: a fleet from before the policy")
+            git(fleet, "tag", "-f", "v0.0.5")
+            for text in (None, "# Claude Code notes\n\n## Model routing\n\nThe app's own words.\n"):
+                with self.subTest(text=text):
+                    if text:
+                        write(root, "CLAUDE.md", text)
+                    problems, summary = drift.drift(root)
+                    self.assertEqual(problems, [])
+                    self.assertTrue(summary.startswith("4 AGENTS.md blocks, 0 vendored files and .fleet/version at v0.0.5 "), summary)
 
     def test_content_at_this_fleets_commit_is_read_from_its_files_and_at_another_from_the_tag(self) -> None:
         fleet = self.fleet()

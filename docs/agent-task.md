@@ -83,7 +83,7 @@ jobs:
       issues: write            # remove the start label and comment the run's link
     uses: AnthonyPluth/fleet/.github/workflows/agent-task.yml@<commit>   # vX.Y.Z
     with:
-      default-model: sonnet
+      default-model: opus
       setup: make setup        # what `make check` needs; leave it out to install nothing
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

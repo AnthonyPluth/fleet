@@ -92,7 +92,7 @@ Only the app's own verification tooling:
 
 What is particular to the app (the service a fake stands in for, its flows, its fixtures) stays there, in the app's guides and its verify skill's `SKILL.md`. Never edit:
 
-- fleet's vendored files (`.claude/skills/fleet-*`, `.claude/agents/fleet-*`, `.claude/hooks/fleet-*`, `tools/fleet`) or the text between the `fleet:begin` and `fleet:end` markers in `AGENTS.md`: `fleet drift` fails on any change to them, and a fix there is made in fleet;
+- fleet's vendored files (`.claude/skills/fleet-*`, `.claude/agents/fleet-*`, `.claude/hooks/fleet-*`, `tools/fleet`) or the text between the `fleet:begin` and `fleet:end` markers in `AGENTS.md` and `CLAUDE.md`: `fleet drift` fails on any change to them, and a fix there is made in fleet;
 - the invariants: `.github/agent-review/invariants.md`, whatever `AGENTS.md` calls an invariant, and the checks and tests that hold them;
 - the app's code outside its tests, its dependencies, its workflows or its configuration (`pyproject.toml`, `.claude/settings.json`). A gap that needs one of those (a seam so a fake can stand in, a new package, a CI job) stops the loop, and the write-up names the change for the owner to decide.
 
