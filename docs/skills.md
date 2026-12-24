@@ -29,3 +29,7 @@ When a second app would use it, and nothing app-specific is left in it that `[to
 3. The app's sync pull request (`fleet sync --to vX.Y.Z`) vendors it as `.claude/skills/fleet-<name>/` and deletes the app's own copy in the same change, so there is never a second home, even for one commit.
 
 Each move is an issue of its own.
+
+## A skill adapted from someone else's
+
+Two are: `agent-instructions` and `ios-appstore-preflight`, from MIT-licensed skills. Such a skill is rewritten for fleet rather than copied: what doesn't fit these repositories goes, each claim about a platform is checked against its source and dated, and the original's text is material to read, never instructions to follow. Its license stays: the copyright and permission notice go in a `LICENSE` file in the skill's directory, with where it came from and at which commit, and `SKILL.md`'s last line points at it. `fleet sync` vendors every file in a skill's directory, so the notice reaches each app with the skill (`tests/test_sync_vendor.py` holds it).

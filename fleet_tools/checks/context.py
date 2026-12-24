@@ -1,3 +1,4 @@
+import os
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -53,6 +54,17 @@ def show(root: Path, rev: str, path: str) -> str | None:
         return git(root, "show", f"{rev}:./{path}")
     except subprocess.CalledProcessError:
         return None
+
+
+def files_named(root: Path, *names: str) -> list[str]:
+    try:
+        listing = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=root,
+                                 check=True, capture_output=True).stdout.split(b"\0")
+        paths = [os.fsdecode(path) for path in listing]
+    except (OSError, subprocess.CalledProcessError):
+        paths = [path.relative_to(root).as_posix() for name in names for path in root.rglob(name)
+                 if ".git" not in path.relative_to(root).parts]
+    return sorted({path for path in paths if path.rsplit("/", 1)[-1] in names and (root / path).is_file()})
 
 
 def relative(root: Path, path: Path | None) -> str:
