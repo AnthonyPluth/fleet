@@ -506,6 +506,7 @@ class Bodies(unittest.TestCase):
         found = sync_workflow.plan(consumer(self, "v2.0.0", "v1.0.0"))
         body = sync_workflow.body(found, "## [2.0.0] - 2026-06-01\n\n### Changed\n\n- Breaking.\n")
         for phrase in ("another major version", "doesn't cross a major",
+                       "commit `AGENTS.md`, `CLAUDE.md`, `.fleet/version` and the vendored files together",
                        f'`uvx --from "git+https://github.com/AnthonyPluth/fleet@{BUILT}" fleet sync --to v2.0.0`',
                        "## CHANGELOG v1.0.0 → v2.0.0", "- Breaking."):
             self.assertIn(phrase, body)

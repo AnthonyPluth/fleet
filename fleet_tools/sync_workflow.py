@@ -176,7 +176,7 @@ def issue_body(found: Plan, changelog: str, later: Sequence[str] = (), added: Un
             "input, a status name or an `AGENTS.md` or `CLAUDE.md` block in a way the app has to adapt to first.\n\n"
             "Read the CHANGELOG entries below, make the changes they ask for, then sync the content by hand from fleet "
             f"at the pins' version: `uvx --from \"git+https://github.com/AnthonyPluth/fleet@{found.commit}\" fleet sync "
-            f"--to {found.pin}` (the pins' commit, so `.fleet/version` gets it too), and commit `AGENTS.md`, "
+            f"--to {found.pin}` (the pins' commit, so `.fleet/version` gets it too), and commit `AGENTS.md`, `CLAUDE.md`, "
             "`.fleet/version` and the vendored files together. "
             "`fleet drift` fails until they match; this issue is done when it passes.\n\n"
             f"## CHANGELOG {found.content} → {found.pin}\n\n{changelog_between(changelog, found.content, found.pin, later, added)}")
