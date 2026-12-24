@@ -30,4 +30,4 @@ Read [AGENTS.md](AGENTS.md) first. Adopting fleet in an app: [docs/adopting.md](
 
 ## License
 
-AGPL-3.0, see [LICENSE](LICENSE).
+AGPL-3.0, see [LICENSE](LICENSE). Two skills are adapted from MIT-licensed ones and keep that notice in a `LICENSE` of their own (`plugins/fleet/skills/agent-instructions/`, `plugins/fleet/skills/ios-appstore-preflight/`).

@@ -24,7 +24,7 @@ from consumers import (
 )
 
 from fleet_tools import agents_md, cli, drift, identity, release, vendor
-from fleet_tools.checks import skills
+from fleet_tools.checks import agents_md_size, skills
 
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = FIXTURE_VERSION
@@ -197,6 +197,23 @@ class Plugin(unittest.TestCase):
                        "never `plan`", "load the fleet-pr-watch skill and follow its Watcher section"):
             self.assertIn(phrase, child)
 
+    def test_the_instructions_skill_names_the_size_check_as_the_check_reads_it(self) -> None:
+        text = (PLUGIN / "skills/agent-instructions/SKILL.md").read_text(encoding="utf-8")
+        for phrase in (f"[tool.fleet]\n{agents_md_size.KEY} = 32768\n", f"--only {agents_md_size.CHECK.name}`",
+                       "`project_doc_max_bytes`", "`@AGENTS.md`", "`fleet-fix-with-checks`", "is the owner's"):
+            self.assertIn(phrase, text)
+
+    def test_the_preflight_skill_is_read_only_and_covers_the_privacy_manifest(self) -> None:
+        skill = PLUGIN / "skills/ios-appstore-preflight"
+        text = (skill / "SKILL.md").read_text(encoding="utf-8")
+        for phrase in ("## Read only", "Don't edit", "`PrivacyInfo.xcprivacy`", "`project.yml`", "`fleet-agent-task`",
+                       "Can't be told from the tree", "[references/privacy-manifest.md](references/privacy-manifest.md)"):
+            self.assertIn(phrase, text)
+        manifest = (skill / "references/privacy-manifest.md").read_text(encoding="utf-8")
+        for phrase in ("`UserDefaults`", "`FileTimestamp`", "`SystemBootTime`", "`DiskSpace`", "`ActiveKeyboards`",
+                       "`CA92.1`", "NSPrivacyAccessedAPITypes", "2026-12-24"):
+            self.assertIn(phrase, manifest)
+
     def test_the_reviewer_runs_the_first_reviews_prompt_read_only(self) -> None:
         text = (PLUGIN / "agents/fleet-reviewer.md").read_text(encoding="utf-8")
         front = agents_md.FRONT_MATTER.match(text)
@@ -229,7 +246,8 @@ class Shipped(unittest.TestCase):
         self.assertEqual({target for target in targets if not target.as_posix().startswith(".claude/skills/")}, others)
         self.assertEqual({target for target in targets if "/references/" in target.as_posix()},
                          {Path(".claude/skills/fleet-pr-watch/references/child-session.md"),
-                          Path(".claude/skills/fleet-pr-watch/references/by-hand.md")})
+                          Path(".claude/skills/fleet-pr-watch/references/by-hand.md"),
+                          Path(".claude/skills/fleet-ios-appstore-preflight/references/privacy-manifest.md")})
         self.assertEqual({vendored.target for vendored in shipped().values() if vendored.executable},
                          {Path(".claude/hooks/fleet-session-start.sh"), Path("tools/fleet")})
 
@@ -249,6 +267,20 @@ class Shipped(unittest.TestCase):
                     self.assertTrue(target.parent.name.startswith("fleet-"))
                     self.assertEqual(skills.check_skill(target.parent.name, vendored.text), [])
                     self.assertIn(f"\nname: {target.parent.name}\n", vendored.text)
+
+    def test_an_adapted_skill_is_vendored_with_its_license_notice(self) -> None:
+        holders = {"agent-instructions": "Copyright (c) 2026 Pawel Huryn\n",
+                   "ios-appstore-preflight": "Copyright (c) 2026 Shaofeng Zhao (Tomsabay)\n"}
+        self.assertEqual({path.parent.name for path in (PLUGIN / "skills").glob("*/LICENSE")}, set(holders))
+        for name, holder in holders.items():
+            with self.subTest(skill=name):
+                vendored = shipped()[Path(".claude/skills", f"fleet-{name}", "LICENSE")].text
+                for phrase in ("MIT License\n", holder, "Permission is hereby granted, free of charge",
+                               "The above copyright notice and this permission notice shall be included",
+                               'THE SOFTWARE IS PROVIDED "AS IS"', "sickn33/agentic-awesome-skills"):
+                    self.assertIn(phrase, vendored)
+                skill = shipped()[Path(".claude/skills", f"fleet-{name}", "SKILL.md")].text
+                self.assertIn("the notice is in the `LICENSE` file beside this one", skill.splitlines()[-1])
 
     def test_a_skill_named_otherwise_than_its_folder_is_refused(self) -> None:
         with self.assertRaises(vendor.VendorError):

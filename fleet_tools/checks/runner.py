@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fleet_tools import config
 from fleet_tools.checks import (
+    agents_md_size,
     commits,
     extra,
     images,
@@ -27,14 +28,15 @@ from fleet_tools.checks.context import (
 )
 
 HELP = ("the checks that replaced instructions: migrations, commit trailers, removed or skipped tests, workflow "
-        "conventions, images, skills and generated files, the verification record in a pull request's description, the "
-        "verification guides and the app's own extra-checks")
+        "conventions, images, skills and generated files, the size of AGENTS.md, the verification record in a pull "
+        "request's description, the verification guides and the app's own extra-checks")
 
 CHECKS: list[Check] = [
     migrations.CHECK,
     workflows.CHECK,
     skills.CHECK,
     skills.HOMES,
+    agents_md_size.CHECK,
     commits.CHECK,
     tests_removed.CHECK,
     images.CHECK,

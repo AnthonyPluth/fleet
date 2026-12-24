@@ -1,6 +1,5 @@
 import fnmatch
 import importlib.util
-import os
 import re
 import shlex
 import subprocess
@@ -9,7 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from fleet_tools import agents_md, vendor
-from fleet_tools.checks.context import Check, Context, relative
+from fleet_tools.checks.context import Check, Context, files_named, relative
 from fleet_tools.config import ConfigError
 
 SKILL_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
@@ -89,17 +88,6 @@ def normalized(body: str) -> str:
     return " ".join(body.split())
 
 
-def skill_files(root: Path) -> list[str]:
-    try:
-        listing = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=root,
-                                 check=True, capture_output=True).stdout.split(b"\0")
-        names = [os.fsdecode(name) for name in listing]
-    except (OSError, subprocess.CalledProcessError):
-        names = [path.relative_to(root).as_posix() for path in root.rglob("SKILL.md")
-                 if ".git" not in path.relative_to(root).parts]
-    return sorted({name for name in names if name.rsplit("/", 1)[-1] == "SKILL.md" and (root / name).is_file()})
-
-
 def exempt(path: str, ignore: list[str]) -> bool:
     if any(f"/{where}" in f"/{path}" for where in EXEMPT):
         return True
@@ -125,7 +113,7 @@ def check_homes(root: Path, directory: Path, ignore: list[str]) -> list[str]:
     if not directory.is_dir():
         return [f"{home}: [tool.fleet] skills names a directory that isn't there"]
     problems = []
-    for path in skill_files(root):
+    for path in files_named(root, "SKILL.md"):
         parts = path.split("/")
         if exempt(path, ignore) or (len(parts) >= 2 and "/".join(parts[:-2]) == home and parts[-2]):
             continue
