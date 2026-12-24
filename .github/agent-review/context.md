@@ -8,7 +8,7 @@ The repository is public and holds no app data. Private data would be anything f
 
 ## Generated files and the checks that cover them
 
-Only copies: `poetry run fleet sync --self` writes `.claude/skills/fleet-*`, `.claude/agents/fleet-*` and the fixture consumers' vendored files from `plugins/fleet/` and `shim/`, and `fleet self-check` and the tests hold each to its source, so a finding about their text belongs on the source. `omitted.txt` lists only lockfiles (`poetry.lock`, covered by `poetry install` in CI) and images. `.github/agent-review/package-lock.json` is always in the diff, like everything under `.github/`.
+None: fleet has no generated files, and `omitted.txt` lists only lockfiles (`poetry.lock`, covered by `poetry install` in CI) and images. `.github/agent-review/package-lock.json` is always in the diff, like everything under `.github/`.
 
 ## Where things are
 
