@@ -8,9 +8,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from consumers import STANDARD_LIBRARY_FIRST
+from consumers import STANDARD_LIBRARY_FIRST, write
 
-from fleet_tools import agents_md, cli, self_check
+from fleet_tools import agents_md, cli, self_check, vendor
 
 WORKFLOW_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "workflows"
 
@@ -94,6 +94,50 @@ class OwnBlocksTest(unittest.TestCase):
         path.write_text(path.read_text(encoding="utf-8") + f"\n{policy}\n", encoding="utf-8")
         self.assertEqual(self_check.check(repo.root), ["AGENTS.md: the model-routing block isn't one fleet ships for this file "
                                                        "(starting-work, working-in-a-container, mistakes, git-and-prs)"])
+
+
+class OwnCopiesTest(unittest.TestCase):
+    def repo(self) -> Path:
+        root = Repo(self).root
+        write(root, "plugins/fleet/skills/x/SKILL.md", "---\nname: x\ndescription: d\n---\nBody.\n")
+        write(root, "plugins/fleet/skills/x/references/more.md", "More.\n")
+        write(root, "plugins/fleet/agents/fleet-dev.md", "---\nname: fleet-dev\ndescription: d\n---\nBody.\n")
+        vendor.sync(root, None, vendor.own(root))
+        self.assertEqual(self_check.check(root), [])
+        return root
+
+    def test_an_edited_missing_or_stray_copy_fails(self) -> None:
+        for case, path, text, error in (
+            ("edited", ".claude/skills/fleet-x/references/more.md", "Mine.\n",
+             "differs from plugins/fleet/skills/x/references/more.md; edit the source, never the copy, then `poetry run fleet sync "
+             "--self`"),
+            ("missing", ".claude/agents/fleet-dev.md", None,
+             "missing; fleet's own sessions load it (`poetry run fleet sync --self` writes it from plugins/fleet/agents/fleet-dev.md)"),
+            ("stray, the owner's", ".claude/skills/fleet-mine/SKILL.md", "---\nname: fleet-mine\ndescription: d\n---\nMine.\n",
+             "has no source in plugins/fleet/ (the fleet- prefix is for the plugin's copies: rename it)"),
+            ("stray, retired", ".claude/agents/fleet-old.md",
+             "---\n# vendored from fleet (plugins/fleet/agents/fleet-old.md) by `fleet sync --self`\nname: fleet-old\n---\n",
+             "has no source in plugins/fleet/ (`poetry run fleet sync --self` removes it)"),
+        ):
+            with self.subTest(case=case):
+                root = self.repo()
+                if text is None:
+                    (root / path).unlink()
+                else:
+                    write(root, path, text)
+                self.assertEqual(self_check.check(root), [f"{path}: {error}"])
+
+    def test_a_new_or_misnamed_plugin_skill_fails_until_it_is_synced(self) -> None:
+        root = self.repo()
+        source = write(root, "plugins/fleet/skills/y/SKILL.md", "---\nname: y\ndescription: d\n---\nBody.\n")
+        self.assertEqual(self_check.check(root), [
+            ".claude/skills/fleet-y/SKILL.md: missing; fleet's own sessions load it (`poetry run fleet sync --self` writes it from "
+            "plugins/fleet/skills/y/SKILL.md)"])
+        vendor.sync(root, None, vendor.own(root))
+        self.assertEqual(self_check.check(root), [])
+        source.write_text("---\nname: z\ndescription: d\n---\nBody.\n", encoding="utf-8")
+        self.assertEqual(self_check.check(root), [
+            "plugins/fleet/skills/y/SKILL.md: its front matter's `name` must be 'y', its folder's name"])
 
 
 class FleetRefTest(unittest.TestCase):
@@ -333,11 +377,11 @@ class RiskyCallersTest(unittest.TestCase):
 class EventNamesTest(unittest.TestCase):
     def test_a_doc_or_workflow_naming_the_review_thread_webhook_fails(self) -> None:
         for path in ("docs/adopting.md", "README.md", ".github/workflows/merge-gate-threads.yml",
-                     "plugins/fleet/skills/x/SKILL.md"):
+                     "plugins/fleet/skills/x/references/events.md"):
             with self.subTest(path=path):
                 repo = Repo(self)
-                (repo.root / path).parent.mkdir(parents=True, exist_ok=True)
-                (repo.root / path).write_text("on:\n  pull_request_review_thread:\n    types: [resolved]\n", encoding="utf-8")
+                write(repo.root, path, "on:\n  pull_request_review_thread:\n    types: [resolved]\n")
+                vendor.sync(repo.root, None, vendor.own(repo.root))
                 self.assertEqual(self_check.check(repo.root), [f"{path}: names `pull_request_review_thread`, a webhook "
                                                                "GitHub Actions can't subscribe to (a workflow naming it "
                                                                "is invalid and never runs)"])

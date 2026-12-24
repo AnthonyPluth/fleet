@@ -1,0 +1,4 @@
+---
+kind: added
+---
+fleet's own sessions load fleet's skills and agents (#164): `fleet sync --self` also writes each skill of the plugin to `.claude/skills/fleet-<name>/` and its two agents to `.claude/agents/` in fleet's own tree, with a line that names the source and no version, and removes the copy of one the plugin no longer has. `fleet self-check` fails on a copy that differs from its source, a missing one and a `fleet-*` file with no source. The session-start hook and `tools/fleet` aren't copied: fleet runs its plugin's hook from `plugins/fleet/`, and its command is `poetry run fleet`. An app's vendored files are the same. The one difference there: `fleet sync` also removes a leftover `fleet-*` file that carries this unversioned line, a copy taken from fleet's own tree, which `skill-homes` still doesn't count as vendored. Tests: `tests/test_sync_vendor.py`, `tests/test_self_check.py`.

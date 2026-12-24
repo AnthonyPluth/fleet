@@ -1,7 +1,6 @@
 import contextlib
 import io
 import random
-import shutil
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -17,6 +16,8 @@ from consumers import (
     commit,
     copy,
     git,
+    own_checkout,
+    state,
     temporary,
     write,
 )
@@ -496,21 +497,9 @@ class Command(unittest.TestCase):
 
 
 class SyncSelf(unittest.TestCase):
-    def fleet(self) -> Path:
-        root = temporary(self) / "fleet"
-        for directory in ("agents-md", "plugins", "shim", "tests/fixtures/consumer-waypoint", "tests/fixtures/consumer-runway"):
-            shutil.copytree(ROOT / directory, root / directory, ignore=shutil.ignore_patterns("__pycache__"))
-        for file in agents_md.FILES:
-            shutil.copy2(ROOT / file, root / file)
-        return root
-
-    def state(self, root: Path) -> dict[str, tuple[bytes, int]]:
-        return {path.relative_to(root).as_posix(): (path.read_bytes(), path.stat().st_mode)
-                for path in sorted(root.rglob("*")) if path.is_file()}
-
     def test_it_puts_fleets_own_blocks_and_the_fixture_consumers_back_at_the_versions_they_carry(self) -> None:
-        root = self.fleet()
-        clean = self.state(root)
+        root = own_checkout(self)
+        clean = state(root)
         agents = root / "AGENTS.md"
         agents.write_text(agents.read_text(encoding="utf-8").replace("<!-- fleet:end mistakes -->", "- **Mine**.\n<!-- fleet:end mistakes -->"),
                           encoding="utf-8")
@@ -526,21 +515,21 @@ class SyncSelf(unittest.TestCase):
         self.assertIn("tests/fixtures/consumer-runway/.claude/skills/fleet-agent-task/SKILL.md: replaced "
                       "(plugins/fleet/skills/agent-task/SKILL.md)\n", out)
         self.assertIn("tests/fixtures/consumer-waypoint/tools/fleet: wrote (shim/fleet)\n", out)
-        self.assertEqual(self.state(root), clean)
+        self.assertEqual(state(root), clean)
         code, out, _ = run("--self", "--root", str(root))
-        self.assertEqual((code, out), (0, "fleet sync: fleet's AGENTS.md, CLAUDE.md and fixture consumers match its tree already; nothing "
-                                          "changed.\n"))
+        self.assertEqual((code, out), (0, "fleet sync: fleet's AGENTS.md, CLAUDE.md, skills, agents and fixture consumers match its tree "
+                                          "already; nothing changed.\n"))
 
     def test_it_writes_fleets_own_markers_without_a_version_and_takes_none(self) -> None:
-        root = self.fleet()
-        clean = self.state(root)
+        root = own_checkout(self)
+        clean = state(root)
         agents = root / "AGENTS.md"
         text = agents.read_text(encoding="utf-8")
         agents.write_text(text.replace("<!-- fleet:begin mistakes -->", "<!-- fleet:begin mistakes v6.0.0 -->"), encoding="utf-8")
         code, out, err = run("--self", "--root", str(root))
         self.assertEqual((code, err), (0, ""))
         self.assertIn("AGENTS.md: replaced mistakes\n", out)
-        self.assertEqual(self.state(root), clean)
+        self.assertEqual(state(root), clean)
         for argv in (["--to", VERSION], ["--commit", FIXTURE_COMMIT]):
             with self.subTest(argv=argv):
                 code, _, err = run("--self", *argv, "--root", str(root))
@@ -551,7 +540,7 @@ class SyncSelf(unittest.TestCase):
         self.assertIn("isn't fleet's checkout", err)
 
     def test_a_failing_fixture_leaves_every_file_as_it_was(self) -> None:
-        root = self.fleet()
+        root = own_checkout(self)
         agents = root / "AGENTS.md"
         agents.write_text(agents.read_text(encoding="utf-8").replace("<!-- fleet:end mistakes -->", "- **Mine**.\n<!-- fleet:end mistakes -->"),
                           encoding="utf-8")
@@ -559,11 +548,11 @@ class SyncSelf(unittest.TestCase):
         (root / "tests/fixtures/consumer-waypoint/tools/fleet").unlink()
         broken = root / "tests/fixtures/consumer-runway/AGENTS.md"
         broken.write_text(broken.read_text(encoding="utf-8").replace("<!-- fleet:end mistakes -->\n", "", 1), encoding="utf-8")
-        before = self.state(root)
+        before = state(root)
         code, _, err = run("--self", "--root", str(root))
         self.assertEqual(code, 2)
         self.assertIn("fleet sync: tests/fixtures/consumer-runway: AGENTS.md: `<!-- fleet:begin git-and-prs", err)
-        self.assertEqual(self.state(root), before)
+        self.assertEqual(state(root), before)
 
 
 class Commit(unittest.TestCase):
