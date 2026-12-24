@@ -79,6 +79,21 @@ def tagged_fleet(test: unittest.TestCase, version: str = FIXTURE_VERSION) -> Pat
     return root
 
 
+def own_checkout(test: unittest.TestCase) -> Path:
+    root = temporary(test) / "fleet"
+    for directory in ("agents-md", "plugins", "shim", ".claude/agents", ".claude/skills", *(
+            fixture.relative_to(agents_md.ROOT).as_posix() for fixture in (WAYPOINT, RUNWAY))):
+        shutil.copytree(agents_md.ROOT / directory, root / directory, ignore=shutil.ignore_patterns("__pycache__"))
+    for file in agents_md.FILES:
+        shutil.copy2(agents_md.ROOT / file, root / file)
+    return root
+
+
+def state(root: Path) -> dict[str, tuple[bytes, int] | None]:
+    return {path.relative_to(root).as_posix(): (path.read_bytes(), path.stat().st_mode) if path.is_file() else None
+            for path in sorted(root.rglob("*"))}
+
+
 def checks(root: Path, commits: str | None = None) -> list[str]:
     found = runner.resolve(root, commits) if commits else None
     problems, _, _ = runner.check(Context(root, config.load(root), found))

@@ -18,13 +18,15 @@ Skills go nowhere else: not under another tool's directory, not nested deeper, n
 
 fleet's skills are the vendored `fleet-*` ones in the app and those of the fleet running the check.
 
+fleet's own repository carries the same copies, and the plugin's agents, for its own sessions. `poetry run fleet sync --self` writes them from `plugins/fleet/` with no version in their line, and `fleet self-check` holds them to it.
+
 ## When an app skill moves into fleet
 
 When a second app would use it, and nothing app-specific is left in it that `[tool.fleet]` or `.claude/hooks/fleet.conf` can't carry. Until then it stays the app's own.
 
 ## How it moves
 
-1. A fleet pull request adds it as `plugins/fleet/skills/<name>/SKILL.md` (with a changelog fragment, `changelog.d/<name>.md`), and re-runs `fleet sync` on the fixture consumers.
+1. A fleet pull request adds it as `plugins/fleet/skills/<name>/SKILL.md` (with a changelog fragment, `changelog.d/<name>.md`), and runs `poetry run fleet sync --self`, which writes fleet's own copy and the fixture consumers'.
 2. A fleet release ships it.
 3. The app's sync pull request (`fleet sync --to vX.Y.Z`) vendors it as `.claude/skills/fleet-<name>/` and deletes the app's own copy in the same change, so there is never a second home, even for one commit.
 

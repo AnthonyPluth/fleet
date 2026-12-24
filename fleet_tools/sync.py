@@ -13,7 +13,8 @@ HELP = ("sync fleet's content into the consumer at this fleet's commit: the AGEN
         "(the version, and the commit its tag points at, which tools/fleet runs fleet at: taken from the workflow pins at "
         "that version, else from `git ls-remote` of the tag, or given as --commit). That commit must be this fleet's "
         "own; --to gives the version the markers, the notes and .fleet/version carry. --self syncs fleet's own "
-        "checkout instead: its AGENTS.md and CLAUDE.md blocks, whose markers carry no version, and its fixture consumers")
+        "checkout instead: its AGENTS.md and CLAUDE.md blocks and its own copies of the plugin's skills and agents "
+        "(.claude/skills/fleet-*, .claude/agents/fleet-*), none of which carry a version, and its fixture consumers")
 REPOSITORY = "https://github.com/AnthonyPluth/fleet"
 INSTALL = 'uvx --from "git+https://github.com/AnthonyPluth/fleet@<commit>" fleet'
 
@@ -118,10 +119,13 @@ def sync_self(root: Path) -> list[str]:
         if parsed is None:
             raise SyncError(f"{consumer.relative_to(root).as_posix()}: {problem}")
         labels[consumer] = parsed.version
-    snapshot = release.Snapshot(root, [*map(Path, agents_md.FILES), *(each.relative_to(root) for consumer in consumers
-                                                                      for each in consumer.rglob("*"))])
+    own = vendor.own(root)
+    copies = [*own, *vendor.reserved(root)]
+    snapshot = release.Snapshot(root, [*map(Path, agents_md.FILES), *copies, *(parent for copy in copies for parent in copy.parents),
+                                       *(each.relative_to(root) for consumer in consumers for each in consumer.rglob("*"))])
     try:
         write_blocks(texts)
+        report += vendor.sync(root, None, own)
         for consumer in consumers:
             where = consumer.relative_to(root).as_posix()
             try:
@@ -143,8 +147,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--commit", metavar="SHA", help="the commit the tag --to points at, for .fleet/version (default: the "
                         "workflow pins' at that version, else the tag's from `git ls-remote`)")
     parser.add_argument("--self", action="store_true", help="fleet's own checkout instead of a consumer: its AGENTS.md "
-                        "and CLAUDE.md blocks, with no version in their markers, and its fixture consumers (tests/fixtures/consumer-*) "
-                        "from its own tree, each at the version its markers and .fleet/version already carry (the "
+                        "and CLAUDE.md blocks and its copies of the plugin's skills and agents (.claude/), with no version in "
+                        "their markers and notes, and its fixture consumers (tests/fixtures/consumer-*) from its own tree, each "
+                        "at the version its markers and .fleet/version already carry (the "
                         f"fixtures' is frozen at {release.FIXTURE_VERSION})")
 
 
@@ -185,6 +190,6 @@ def run_self(args: argparse.Namespace) -> int:
         return 2
     for change in changes:
         print(change)
-    print(f"fleet sync: {root.name}'s AGENTS.md, CLAUDE.md and fixture consumers match its tree"
+    print(f"fleet sync: {root.name}'s AGENTS.md, CLAUDE.md, skills, agents and fixture consumers match its tree"
           + ("" if changes else " already; nothing changed") + ".")
     return 0

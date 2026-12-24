@@ -19,6 +19,8 @@ from consumers import (
     commit,
     copy,
     git,
+    own_checkout,
+    state,
     temporary,
     write,
 )
@@ -53,11 +55,19 @@ def skill_names() -> set[str]:
     return {path.parent.name for path in (PLUGIN / "skills").glob("*/SKILL.md")}
 
 
-def sync(root: Path) -> tuple[int, str, str]:
+def run_sync(*argv: str) -> tuple[int, str, str]:
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code = cli.main(["sync", "--to", VERSION, "--root", str(root)])
+        code = cli.main(["sync", *argv])
     return code, out.getvalue(), err.getvalue()
+
+
+def sync(root: Path) -> tuple[int, str, str]:
+    return run_sync("--to", VERSION, "--root", str(root))
+
+
+def sync_self(root: Path) -> tuple[int, str, str]:
+    return run_sync("--self", "--root", str(root))
 
 
 class Plugin(unittest.TestCase):
@@ -352,6 +362,82 @@ class Sync(unittest.TestCase):
         self.assertTrue((root / ".claude/hooks/fleet-mine.sh").exists())
         self.assertTrue((root / ".claude/skills/verify-runway/SKILL.md").exists())
         self.assertTrue((root / ".claude/hooks/fleet.conf").exists())
+
+
+class OwnCopies(unittest.TestCase):
+    def test_fleets_own_tree_carries_every_skill_and_agent_with_no_version(self) -> None:
+        self.assertEqual({path.name for path in (ROOT / ".claude/skills").glob("fleet-*")}, {f"fleet-{name}" for name in skill_names()})
+        self.assertEqual({path.name for path in (ROOT / ".claude/agents").glob("fleet-*")},
+                         {path.name for path in (PLUGIN / "agents").glob("*.md")})
+        own = vendor.own(ROOT)
+        self.assertEqual(set(own), set(shipped()) - vendor.NOT_IN_FLEET)
+        for target, vendored in own.items():
+            with self.subTest(target=target):
+                text = (ROOT / target).read_text(encoding="utf-8")
+                self.assertEqual(text, vendored.text, REGENERATE.format("."))
+                line = text.splitlines()[1 if text.startswith("---\n") else 0]
+                self.assertIn(f"vendored from fleet ({vendored.source.as_posix()}) by `fleet sync --self`; edit the source, not here: "
+                              "`fleet self-check` fails on any change", line)
+                self.assertNotRegex(line, r"v\d")
+        for absent in (".claude/hooks/fleet-session-start.sh", "tools/fleet"):
+            self.assertIn(Path(absent), vendor.NOT_IN_FLEET)
+            self.assertFalse((ROOT / absent).exists(), absent)
+
+    def test_self_sync_is_idempotent_and_drops_a_retired_skill(self) -> None:
+        root = own_checkout(self)
+        clean = state(root)
+        shutil.rmtree(root / ".claude")
+        code, out, err = sync_self(root)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(".claude/agents/fleet-dev.md: wrote (plugins/fleet/agents/fleet-dev.md)\n", out)
+        self.assertEqual(state(root), clean)
+        self.assertIn("already; nothing changed", sync_self(root)[1])
+        self.assertEqual(state(root), clean)
+        shutil.rmtree(root / "plugins/fleet/skills/pr-watch")
+        code, out, err = sync_self(root)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("\n.claude/skills/fleet-pr-watch/SKILL.md: removed (fleet no longer ships it)\n", f"\n{out}")
+        self.assertFalse((root / ".claude/skills/fleet-pr-watch").exists())
+        self.assertIn("already; nothing changed", sync_self(root)[1])
+
+    def test_a_failed_self_sync_restores_a_retired_copy(self) -> None:
+        root = own_checkout(self)
+        shutil.rmtree(root / "plugins/fleet/skills/pr-watch")
+        write(root, "plugins/fleet/skills/newer/references/more.md", "More.\n")
+        write(root, "plugins/fleet/skills/newer/SKILL.md", "---\nname: newer\ndescription: d\n---\nBody.\n")
+        shutil.rmtree(root / ".claude/agents")
+        write(root, ".claude/skills/fleet-agent-task/SKILL.md", "Edited.\n")
+        broken = root / "tests/fixtures/consumer-waypoint/AGENTS.md"
+        broken.write_text(broken.read_text(encoding="utf-8").replace("<!-- fleet:end mistakes -->\n", "", 1), encoding="utf-8")
+        before = state(root)
+        code, _, err = sync_self(root)
+        self.assertEqual(code, 2)
+        self.assertIn("fleet sync: tests/fixtures/consumer-waypoint: AGENTS.md: ", err)
+        self.assertEqual(state(root), before)
+
+    def test_a_misnamed_skill_stops_the_self_sync_before_it_writes(self) -> None:
+        root = own_checkout(self)
+        write(root, "plugins/fleet/skills/newer/SKILL.md", "---\nname: older\ndescription: d\n---\nBody.\n")
+        write(root, "CLAUDE.md", "# Claude Code notes\n")
+        before = state(root)
+        code, _, err = sync_self(root)
+        self.assertEqual((code, err), (2, "fleet sync: plugins/fleet/skills/newer/SKILL.md: its front matter's `name` must be 'newer', "
+                                          "its folder's name\n"))
+        self.assertEqual(state(root), before)
+
+    def test_an_unversioned_skill_is_not_vendored_in_an_app(self) -> None:
+        target = Path(".claude/skills/fleet-agent-task/SKILL.md")
+        own = vendor.own(ROOT)[target].text
+        self.assertFalse(vendor.is_vendored_skill(own))
+        self.assertTrue(vendor.is_vendored_skill(shipped()[target].text))
+        root = copy(self, WAYPOINT, repository=False)
+        write(root, target.as_posix(), own)
+        write(root, ".claude/skills/fleet-retired/SKILL.md", own.replace("fleet-agent-task", "fleet-retired"))
+        self.assertEqual(len(drift.drift(root)[0]), 2)
+        _, out, _ = sync(root)
+        self.assertIn(f"{target.as_posix()}: replaced (plugins/fleet/skills/agent-task/SKILL.md)\n", out)
+        self.assertIn(f".claude/skills/fleet-retired/SKILL.md: removed (fleet {VERSION} no longer ships it)\n", out)
+        self.assertEqual(drift.drift(root)[0], [])
 
 
 class Drift(unittest.TestCase):

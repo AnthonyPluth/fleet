@@ -5,14 +5,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeAlias
 
-from fleet_tools import agent_review, release
+from fleet_tools import agent_review, release, vendor
 
 HELP = ("check fleet's own conventions: no release stamp anywhere (no VERSION file, no FLEET_REF in a workflow, "
         f"plugin.json's and pyproject.toml's version the constant {release.UNVERSIONED}, the snippets in docs/ at the "
         f"placeholder {release.PLACEHOLDER}, fleet's own AGENTS.md and CLAUDE.md blocks with no version in their markers and equal to "
-        "agents-md/sections/), fleet's checkouts at the workflow's own commit behind their guard step, the self-test's "
-        "calls, the agent review's environment on its two review jobs only, fleet's callers with a write token among the "
-        "paths its second review always reads, the changelog (CHANGELOG.md frozen at "
+        "agents-md/sections/), fleet's own copies of the plugin's skills and agents (.claude/skills/fleet-*, "
+        ".claude/agents/fleet-*) equal to plugins/fleet/, none missing and none without a source, fleet's checkouts at "
+        "the workflow's own commit behind their guard step, the self-test's calls, the agent review's environment on its two review jobs only, "
+        "fleet's callers with a write token among the paths its second review always reads, the changelog (CHANGELOG.md frozen at "
         f"{release.FROZEN}, changelog.d/released/ at {release.FOLDED}, every fragment, changelog.d/<name>.md, parsing), "
         "and no doc or workflow naming an event Actions doesn't have")
 
@@ -433,6 +434,7 @@ def check(root: Path) -> list[str]:
         errors.extend(check_self_test(self_test.relative_to(root).as_posix(), trees[SELF_TEST]))
     errors.extend(check_event_names(root))
     errors.extend(release.check(root))
+    errors.extend(vendor.own_errors(root))
     return errors
 
 

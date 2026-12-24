@@ -13,10 +13,13 @@ FILES = {
     Path("shim/fleet"): Path("tools/fleet"),
 }
 EXECUTABLE = {Path(".claude/hooks/fleet-session-start.sh"), Path("tools/fleet")}
+NOT_IN_FLEET = {Path(".claude/hooks/fleet-session-start.sh"), Path("tools/fleet")}
 SKILL_PREFIX = "fleet-"
 RESERVED = (".claude/skills/fleet-*/**/*", ".claude/agents/fleet-*", ".claude/hooks/fleet-*")
 NOTE = "vendored from fleet {version} ({source}) by `fleet sync`; edit it in fleet, not here: `fleet drift` fails on any change"
-NOTED = re.compile(r"\A(?:#![^\n]*\n|---\n)?(?:# |<!-- )vendored from fleet v\d+\.\d+\.\d+ ")
+OWN_NOTE = "vendored from fleet ({source}) by `fleet sync --self`; edit the source, not here: `fleet self-check` fails on any change"
+SYNC_SELF = "`poetry run fleet sync --self`"
+NOTED = re.compile(r"\A(?:#![^\n]*\n|---\n)?(?:# |<!-- )vendored from fleet (?:v\d+\.\d+\.\d+ |\()")
 NAME = re.compile(r"^name: (?P<name>[a-z0-9-]+)$", re.MULTILINE)
 SKILL_NOTE = re.compile("# " + re.escape(NOTE).replace(re.escape("{version}"), r"v\d+\.\d+\.\d+")
                         .replace(re.escape("{source}"), re.escape(SKILLS.as_posix()) + r"/[a-z0-9-]+/SKILL\.md"))
@@ -34,8 +37,8 @@ class Vendored:
     executable: bool
 
 
-def note(text: str, version: str, source: Path) -> str:
-    line = NOTE.format(version=version, source=source.as_posix())
+def note(text: str, version: str | None, source: Path) -> str:
+    line = (OWN_NOTE if version is None else NOTE).format(version=version, source=source.as_posix())
     if text.startswith(("#!", "---\n")):
         first, _, rest = text.partition("\n")
         return f"{first}\n# {line}\n{rest}"
@@ -61,7 +64,7 @@ def target_of(source: Path) -> Path | None:
     return None
 
 
-def render(sources: dict[Path, str], version: str) -> dict[Path, Vendored]:
+def render(sources: dict[Path, str], version: str | None) -> dict[Path, Vendored]:
     found = {}
     for source, text in sorted(sources.items()):
         target = target_of(source)
@@ -77,6 +80,10 @@ def working_tree(root: Path) -> dict[Path, str]:
     paths = [path for path in sorted((root / SKILLS).rglob("*")) if path.is_file()]
     paths += [root / source for source in FILES if (root / source).is_file()]
     return {path.relative_to(root): path.read_text(encoding="utf-8") for path in paths}
+
+
+def own(root: Path) -> dict[Path, Vendored]:
+    return {target: vendored for target, vendored in render(working_tree(root), None).items() if target not in NOT_IN_FLEET}
 
 
 def tagged(version: str, root: Path) -> dict[Path, str] | None:
@@ -115,8 +122,9 @@ def is_vendored_skill(text: str) -> bool:
     return len(lines) > 2 and lines[0] == "---" and bool(SKILL_NOTE.fullmatch(lines[1]))
 
 
-def sync(root: Path, version: str, shipped: dict[Path, Vendored]) -> list[str]:
+def sync(root: Path, version: str | None, shipped: dict[Path, Vendored]) -> list[str]:
     changes = []
+    shipper = "fleet" if version is None else f"fleet {version}"
     for target, vendored in shipped.items():
         path = root / target
         current = path.read_bytes() if path.is_file() else None
@@ -130,7 +138,7 @@ def sync(root: Path, version: str, shipped: dict[Path, Vendored]) -> list[str]:
     for target in reserved(root):
         if target not in shipped and is_vendored(root / target):
             (root / target).unlink()
-            changes.append(f"{target.as_posix()}: removed (fleet {version} no longer ships it)")
+            changes.append(f"{target.as_posix()}: removed ({shipper} no longer ships it)")
             parent = (root / target).parent
             while parent != root and parent.is_dir() and not any(parent.iterdir()):
                 parent.rmdir()
@@ -162,3 +170,24 @@ def check(root: Path, version: str, own: bool) -> tuple[int, list[str]]:
                    else "the fleet- prefix is fleet's: rename the app's own file")
             problems.append(f"{target.as_posix()} isn't a file fleet {version} vendors ({why})")
     return len(shipped), problems
+
+
+def own_errors(root: Path) -> list[str]:
+    try:
+        shipped = own(root)
+    except VendorError as error:
+        return [str(error)]
+    errors = []
+    for target, vendored in shipped.items():
+        path = root / target
+        source = vendored.source.as_posix()
+        if not path.is_file():
+            errors.append(f"{target.as_posix()}: missing; fleet's own sessions load it ({SYNC_SELF} writes it from {source})")
+        elif path.read_bytes() != vendored.text.encode("utf-8"):
+            errors.append(f"{target.as_posix()}: differs from {source}; edit the source, never the copy, then {SYNC_SELF}")
+    for target in reserved(root):
+        if target not in shipped:
+            why = (f"{SYNC_SELF} removes it" if is_vendored(root / target)
+                   else "the fleet- prefix is for the plugin's copies: rename it")
+            errors.append(f"{target.as_posix()}: has no source in plugins/fleet/ ({why})")
+    return errors
