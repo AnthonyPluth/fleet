@@ -276,9 +276,15 @@ done
 # draft doesn't wait for someone to notice. Dependabot's pull requests are never drafts (and merge below), and a fork's
 # is its author's to mark. The pull request is read again now, not taken from the listing above: it must still be a
 # draft, still at the commit just decided (a push since is decided by its own run), without the keep-draft label (an
-# agent's "waiting on the owner", any case), and never converted to draft by anyone. That last rule flips a pull request at most once and never against a
-# person: once ready, it is a draft again only if someone converts it, and from then on it's theirs to mark ready. If
-# the flip makes Codex review again, the gate decides again, and that run finds it no longer a draft.
+# agent's "waiting on the owner", any case), and never converted to draft by anyone. That last rule flips a pull
+# request at most once and never against a person: once ready, it is a draft again only if someone converts it, and from
+# then on it's theirs to mark ready. If the flip makes Codex review again, the gate decides again, and that run finds it
+# no longer a draft.
+#
+# A conversion is an event in the answer's nodes, never a count: GitHub documents totalCount only as "the total count of
+# items in the connection", and it appears to count the whole timeline whatever itemTypes asks for, so any draft would
+# look converted. An answer whose nodes are missing, or hold anything but that event, says nothing about conversions, so
+# it is a failed read.
 #
 # The flip is made with the job's token, so it starts no workflow: a caller's ready_for_review trigger doesn't fire, and
 # no check runs again on the pull request as a ready one. The one fleet check that reads `draft` is the verification
@@ -295,9 +301,12 @@ READY_STATE='query ReadyState($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
     isDraft headRefOid body
     labels(first: 100) { nodes { name } }
-    timelineItems(first: 1, itemTypes: [CONVERT_TO_DRAFT_EVENT]) { totalCount } } } }'
-READY_FIELDS='.data.repository.pullRequest
-  | "\(.isDraft) \(.headRefOid) \(any(.labels.nodes[]; (.name | ascii_downcase) == "'"$KEEP_DRAFT"'")) \(.timelineItems.totalCount)"'
+    timelineItems(first: 1, itemTypes: [CONVERT_TO_DRAFT_EVENT]) { nodes { __typename } } } } }'
+READY_FIELDS='def converted:
+    if type == "array" and all(.[]; .__typename == "ConvertToDraftEvent") then length > 0
+    else error("the timeline answer is not a list of ConvertToDraftEvent") end;
+  .data.repository.pullRequest
+  | "\(.isDraft) \(.headRefOid) \(any(.labels.nodes[]; (.name | ascii_downcase) == "'"$KEEP_DRAFT"'")) \(.timelineItems.nodes | converted)"'
 AS_READY='.data.repository.pullRequest | {pull_request: {body: (.body // ""), user: {login: $login}, draft: false}}'
 FLEET_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 passes_as_ready() {
@@ -338,7 +347,7 @@ mark_ready() {
   if [ "$head" != "$SHA" ]; then echo "Not marking #$number ready for review: its head is now ${head:-unknown}, not $SHA."; return 0; fi
   if [ "$is_draft" != true ]; then echo "#$number is no longer a draft."; return 0; fi
   if [ "$kept" != false ]; then echo "Not marking #$number ready for review: it has the $KEEP_DRAFT label."; return 0; fi
-  if [ "$converted" != 0 ]; then
+  if [ "$converted" != false ]; then
     echo "Not marking #$number ready for review: someone converted it to draft, so it's theirs to mark ready."
     return 0
   fi
