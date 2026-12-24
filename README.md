@@ -11,6 +11,7 @@ Waypoint and Runway each carry their own copy of the same automation: the indepe
 - `.github/agent-review/`, `.github/scripts/`: the review prompts and the scripts the reusable workflows run.
 - `.claude-plugin/`, `plugins/fleet/`: the Claude Code plugin (skills, the reviewer and dev agents, the session-start hook), vendored into each app by `fleet sync` with `shim/fleet` as the app's `tools/fleet` ([adopting](docs/adopting.md#claude-code-plugin)).
 - `agents-md/sections/`: the `AGENTS.md` and `CLAUDE.md` blocks the apps share.
+- `templates/github/`: the pull request and issue templates the apps share, vendored into each app's `.github/` by `fleet sync` ([adopting](docs/adopting.md#claude-code-plugin)).
 - `docs/`: [adopting fleet](docs/adopting.md), [where the apps differed](docs/drift.md), [the design for unified pipelines](docs/unified-pipelines.md), [the agent review](docs/agent-review.md), [review mining](docs/review-mining.md), [agent tasks](docs/agent-task.md), [loop stats](docs/loop-stats.md), [where skills live](docs/skills.md), the owner's [deep-scan runbook](docs/deep-scan.md) and [releasing](docs/release.md).
 
 Most of these arrive in later issues; this repository starts with the scaffold.

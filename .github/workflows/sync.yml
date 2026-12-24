@@ -2,9 +2,10 @@ name: Sync fleet content
 
 # The consumer-side sync (FLEET-SYNC). Each app carries two kinds of pin: the workflow pins
 # (`uses: AnthonyPluth/fleet/.github/workflows/<name>.yml@<sha>   # vX.Y.Z`), which Dependabot bumps, and the content
-# (the AGENTS.md and CLAUDE.md blocks, the vendored .claude/ files and tools/fleet, .fleet/version), which Dependabot
-# can't edit. This reads every fleet pin in the caller's workflows (they must agree on the version and the commit; if
-# not, it fails naming the files), compares with .fleet/version and, when the pins are newer in the same major, runs
+# (the AGENTS.md and CLAUDE.md blocks, the vendored .claude/ files and tools/fleet, the pull request and issue
+# templates, .fleet/version), which Dependabot can't edit. This reads every fleet pin in the caller's workflows (they
+# must agree on the version and the commit; if not, it fails naming the files), compares with .fleet/version and, when
+# the pins are newer in the same major, runs
 # `fleet sync --to <pin>` from fleet at that version (which writes the pins' commit into .fleet/version, so tools/fleet
 # runs that commit) and opens or updates the pull request `chore: fleet content vX.Y.Z` from the branch fleet/sync, with
 # the CHANGELOG entries in between in its body. Pins at a newer major open an issue instead ("fleet vN needs a migration:
@@ -125,6 +126,7 @@ jobs:
             agents-md
             plugins
             shim
+            templates
             tests/consumers.py
             tests/sync_fixture.py
             tests/fixtures/consumer-waypoint

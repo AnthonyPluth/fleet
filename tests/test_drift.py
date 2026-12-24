@@ -24,6 +24,7 @@ from fleet_tools.release import FIXTURE_COMMIT
 
 VERSION = FIXTURE_VERSION
 PIN_FILE = ".github/workflows/merge-gate.yml"
+TEMPLATES = ("pull_request_template.md", "ISSUE_TEMPLATE/agent-task.md", "ISSUE_TEMPLATE/config.yml")
 
 
 def run(root: Path, actions: bool = False, own: str | None = FIXTURE_COMMIT) -> tuple[int, str, str]:
@@ -174,6 +175,17 @@ class Drifted(unittest.TestCase):
                 else:
                     write(root, "CLAUDE.md", changed)
                 self.assertEqual(self.problems(root), [problem])
+
+    def test_an_edited_or_missing_template_fails(self) -> None:
+        for name in TEMPLATES:
+            with self.subTest(template=name):
+                root = copy(self, WAYPOINT, repository=False)
+                path = root / ".github" / name
+                write(root, f".github/{name}", path.read_text(encoding="utf-8") + "\n")
+                self.assertEqual(self.problems(root), [f".github/{name} differs from fleet's at {VERSION}; edit it in fleet "
+                                                       f"(templates/github/{name}), not here, or run `fleet sync`"])
+                path.unlink()
+                self.assertEqual(self.problems(root), [f".github/{name} doesn't exist (fleet sync --to {VERSION} vendors it)"])
 
     def test_a_block_in_the_wrong_file_fails(self) -> None:
         root = copy(self, WAYPOINT, repository=False)
@@ -385,6 +397,17 @@ class OtherVersions(unittest.TestCase):
                     self.assertEqual(problems, [])
                     self.assertTrue(summary.startswith("4 AGENTS.md blocks, 0 vendored files and .fleet/version at v0.0.5 "), summary)
 
+    def test_content_from_before_the_templates_leaves_the_apps_own_alone(self) -> None:
+        fleet = self.fleet()
+        root = self.consumer(fleet, agents_md.sections(fleet), FIXTURE_COMMIT)
+        for name in TEMPLATES:
+            write(root, f".github/{name}", "The app's own.\n")
+        shutil.copytree(agents_md.ROOT / "templates", fleet / "templates")
+        commit(fleet, "feat: a newer fleet with the templates")
+        with mock.patch.object(agents_md, "ROOT", fleet):
+            self.assertEqual(len(vendor.shipped_at("v0.0.5", True) or {}), len(TEMPLATES))
+            self.assertEqual(drift.drift(root)[0], [])
+
     def test_content_at_this_fleets_commit_is_read_from_its_files_and_at_another_from_the_tag(self) -> None:
         fleet = self.fleet()
         head = git(fleet, "rev-parse", "HEAD").strip()
@@ -417,7 +440,7 @@ class OtherVersions(unittest.TestCase):
 
     def test_an_installed_fleet_reads_content_at_its_own_commit_from_its_files(self) -> None:
         site = temporary(self) / "site-packages"
-        for directory in ("agents-md", "plugins", "shim"):
+        for directory in ("agents-md", "plugins", "shim", "templates"):
             shutil.copytree(agents_md.ROOT / directory, site / directory, ignore=shutil.ignore_patterns("__pycache__"))
         root = copy(self, WAYPOINT, repository=False)
         with mock.patch.object(agents_md, "ROOT", site), mock.patch.object(identity, "installed_commit", return_value=FIXTURE_COMMIT):

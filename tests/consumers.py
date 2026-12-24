@@ -71,7 +71,7 @@ def write(root: Path, path: str, text: str) -> Path:
 
 def tagged_fleet(test: unittest.TestCase, version: str = FIXTURE_VERSION) -> Path:
     root = temporary(test) / "fleet"
-    for directory in ("agents-md", "plugins", "shim"):
+    for directory in ("agents-md", "plugins", "shim", "templates"):
         shutil.copytree(agents_md.ROOT / directory, root / directory, ignore=shutil.ignore_patterns("__pycache__"))
     git(root, "init", "-q", "-b", "main")
     commit(root, "chore: fleet at a release")
@@ -81,10 +81,10 @@ def tagged_fleet(test: unittest.TestCase, version: str = FIXTURE_VERSION) -> Pat
 
 def own_checkout(test: unittest.TestCase) -> Path:
     root = temporary(test) / "fleet"
-    for directory in ("agents-md", "plugins", "shim", ".claude/agents", ".claude/skills", *(
+    for directory in ("agents-md", "plugins", "shim", "templates", ".claude/agents", ".claude/skills", ".github/ISSUE_TEMPLATE", *(
             fixture.relative_to(agents_md.ROOT).as_posix() for fixture in (WAYPOINT, RUNWAY))):
         shutil.copytree(agents_md.ROOT / directory, root / directory, ignore=shutil.ignore_patterns("__pycache__"))
-    for file in agents_md.FILES:
+    for file in (*agents_md.FILES, ".github/pull_request_template.md"):
         shutil.copy2(agents_md.ROOT / file, root / file)
     return root
 

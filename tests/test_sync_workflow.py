@@ -498,6 +498,8 @@ class Bodies(unittest.TestCase):
         for phrase in ("from v1.0.0 to v1.2.0", "`.github/workflows/merge-gate.yml`, `.github/workflows/sync.yml`",
                        "nothing under `.github/workflows/` changes", "fleet-bot", "`fleet/sync`",
                        "the `AGENTS.md` and `CLAUDE.md` blocks between the fleet markers",
+                       "the pull request and issue templates (`.github/pull_request_template.md`, `.github/ISSUE_TEMPLATE/agent-task.md` "
+                       "and `.github/ISSUE_TEMPLATE/config.yml`; the app's own are replaced)",
                        "## CHANGELOG v1.0.0 → v1.2.0", "- A third thing.", "- A second thing."):
             self.assertIn(phrase, body)
         self.assertNotIn("first release", body)
@@ -531,20 +533,21 @@ class Bodies(unittest.TestCase):
 class SyncWritesNoWorkflow(unittest.TestCase):
     def changed_by_a_sync(self, pins: str, content: str) -> tuple[Path, list[str]]:
         root = consumer(self, pins, content)
-        before = {path.relative_to(root).as_posix(): path.read_bytes() for path in (root / ".github").rglob("*") if path.is_file()}
+        before = {path.name: path.read_bytes() for path in (root / drift.WORKFLOWS).iterdir()}
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             self.assertEqual(cli.main(["sync", "--to", pins, "--root", str(root)]), 0, out.getvalue() + err.getvalue())
         git(root, "add", "-A")
         changed = sorted(git(root, "diff", "--cached", "--name-only").split())
-        after = {path.relative_to(root).as_posix(): path.read_bytes() for path in (root / ".github").rglob("*") if path.is_file()}
+        after = {path.name: path.read_bytes() for path in (root / drift.WORKFLOWS).iterdir()}
         self.assertEqual(after, before)
         return root, changed
 
     def test_the_sync_commit_is_exactly_the_blocks_the_vendored_files_and_the_version(self) -> None:
         _, changed = self.changed_by_a_sync("v1.1.0", "v1.0.0")
         self.assertEqual(changed, sync_fixture.expected())
-        self.assertFalse(any(path.startswith(".github/") for path in changed))
+        self.assertFalse(any(path.startswith(".github/workflows/") for path in changed))
+        self.assertIn(".github/pull_request_template.md", changed)
         self.assertIn("AGENTS.md", changed)
         self.assertIn("CLAUDE.md", changed)
         self.assertIn(".fleet/version", changed)
@@ -553,16 +556,16 @@ class SyncWritesNoWorkflow(unittest.TestCase):
         for pins, content in (("v1.1.0", "v1.0.0"), ("v1.0.1", "v1.0.0"), ("v2.3.0", "v2.0.0")):
             with self.subTest(pins=pins):
                 root, changed = self.changed_by_a_sync(pins, content)
-                self.assertEqual([path for path in changed if path.startswith(".github/")], [])
-                self.assertEqual(git(root, "status", "--porcelain", "--", ".github"), "")
+                self.assertEqual([path for path in changed if path.startswith(".github/workflows/")], [])
+                self.assertEqual(git(root, "status", "--porcelain", "--", ".github/workflows"), "")
 
-    def test_nothing_a_sync_writes_lives_under_github(self) -> None:
+    def test_nothing_a_sync_writes_is_a_workflow(self) -> None:
         shipped = vendor.shipped_at(VERSION, own=True)
         assert shipped
-        for target in [*shipped, *map(Path, agents_md.FILES), agents_md.VERSION_FILE]:
-            self.assertNotEqual(target.parts[0], ".github", target)
-        for source in vendor.FILES.values():
-            self.assertNotEqual(source.parts[0], ".github", source)
+        written = {target.as_posix() for target in [*shipped, *vendor.FILES.values(), *map(Path, agents_md.FILES), agents_md.VERSION_FILE]}
+        self.assertEqual({target for target in written if target.startswith(".github/workflows/")}, set())
+        self.assertEqual({target for target in written if target.startswith(".github/")},
+                         {".github/pull_request_template.md", ".github/ISSUE_TEMPLATE/agent-task.md", ".github/ISSUE_TEMPLATE/config.yml"})
         self.assertIsNone(vendor.target_of(Path(".github/workflows/sync.yml")))
         for pattern in vendor.RESERVED:
             self.assertFalse(pattern.startswith(".github"), pattern)
@@ -598,7 +601,8 @@ class Fixture(unittest.TestCase):
         self.assertIn(".fleet/version", expected)
         self.assertIn("tools/fleet", expected)
         self.assertTrue(any(path.startswith(".claude/skills/fleet-") for path in expected))
-        self.assertFalse(any(path.startswith(".github/") for path in expected))
+        self.assertIn(".github/ISSUE_TEMPLATE/agent-task.md", expected)
+        self.assertFalse(any(path.startswith(".github/workflows/") for path in expected))
 
     def test_the_drifted_fixture_drifts_and_passes_the_checks(self) -> None:
         problems, _ = drift.drift(DRIFTED, release.FIXTURE_COMMIT)
@@ -781,8 +785,25 @@ def sparse_paths(chunk: str) -> list[str]:
     return paths
 
 
+class VendoredSources(unittest.TestCase):
+    def test_each_checkout_that_reads_the_plugin_reads_every_vendored_source(self) -> None:
+        found = set()
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            for chunk in re.split(r"^      - ", path.read_text(encoding="utf-8"), flags=re.MULTILINE):
+                if "repository: AnthonyPluth/fleet\n" not in chunk or "sparse-checkout: |\n" not in chunk:
+                    continue
+                paths = {Path(each) for each in sparse_paths(chunk)}
+                if Path("plugins") not in paths:
+                    continue
+                found.add(path.name)
+                for source in vendor.working_tree(ROOT):
+                    with self.subTest(workflow=path.name, source=source):
+                        self.assertTrue(paths & {source, *source.parents}, "fleet drift and fleet sync skip a source that isn't there")
+        self.assertEqual(found, {"checks.yml", "sync.yml"})
+
+
 class FixtureMode(unittest.TestCase):
-    NEEDED = ("fleet_tools", "agents-md", "plugins", "shim", "CHANGELOG.md", "changelog.d", "tests/consumers.py",
+    NEEDED = ("fleet_tools", "agents-md", "plugins", "shim", "templates", "CHANGELOG.md", "changelog.d", "tests/consumers.py",
               "tests/sync_fixture.py", "tests/fixtures/consumer-waypoint")
 
     def setUp(self) -> None:

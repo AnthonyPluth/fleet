@@ -82,6 +82,7 @@ jobs:
             agents-md
             plugins
             shim
+            templates
           sparse-checkout-cone-mode: false
           persist-credentials: false
 

@@ -129,6 +129,14 @@ class Model(unittest.TestCase):
         self.assertIsNone(at.model_named("<!--\n## Model\n\nOpus\n-->\n"))
         self.assertEqual(at.model_named("## Model\n\nO​pus Sonnet\n"), "claude-opus-5-5")
 
+    def test_the_model_is_read_from_an_issue_written_from_the_template(self) -> None:
+        template = (ROOT / "templates/github/ISSUE_TEMPLATE/agent-task.md").read_text(encoding="utf-8")
+        body = template.split("\n---\n", 1)[1]
+        self.assertIsNone(at.model_named(body))
+        before, under = body.split("**Model**\n", 1)
+        self.assertEqual(at.model_named(f"{before}**Model**\n{under}\nSonnet: a rename.\n"), "claude-sonnet-5-5")
+        self.assertIsNone(at.model_named(body.replace("**Context**\n", "**Context**\n\nOpus wrote it.\n")))
+
     def test_the_model_section_of_the_fixtures(self) -> None:
         self.assertEqual(at.model_named(fixture("owner")["issue"]["body"]), "claude-opus-5-5")
         self.assertEqual(at.model_named(fixture("model")["issue"]["body"]), "claude-haiku-5-5")

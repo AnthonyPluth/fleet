@@ -25,6 +25,7 @@ include = [
   { path = "plugins/fleet/agents/*.md", format = ["sdist", "wheel"] },
   { path = "plugins/fleet/hooks/session-start.sh", format = ["sdist", "wheel"] },
   { path = "shim/fleet", format = ["sdist", "wheel"] },
+  { path = "templates/github/**/*", format = ["sdist", "wheel"] },
 ]
 
 # The tools `make check` and CI run, pinned so every run uses the same versions; Dependabot updates them here.

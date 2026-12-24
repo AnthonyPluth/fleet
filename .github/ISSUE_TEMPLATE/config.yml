@@ -1,0 +1,2 @@
+# vendored from fleet (templates/github/ISSUE_TEMPLATE/config.yml) by `fleet sync --self`; edit the source, not here: `fleet self-check` fails on any change
+blank_issues_enabled: true

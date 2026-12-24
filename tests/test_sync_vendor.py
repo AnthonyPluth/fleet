@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -25,12 +26,14 @@ from consumers import (
     write,
 )
 
-from fleet_tools import agents_md, cli, drift, identity, release, vendor
+from fleet_tools import agents_md, cli, drift, identity, release, vendor, verification
 from fleet_tools.checks import agents_md_size, skills
 
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = FIXTURE_VERSION
 PLUGIN = ROOT / "plugins/fleet"
+TEMPLATES = {Path("templates/github", path): Path(".github", path)
+             for path in ("pull_request_template.md", "ISSUE_TEMPLATE/agent-task.md", "ISSUE_TEMPLATE/config.yml")}
 BASE_SKILLS = {"fix-with-checks", "design-signoff", "agent-task", "review-guidance"}
 REGENERATE = "regenerate it with `poetry run fleet sync --self` ({})"
 
@@ -115,7 +118,7 @@ class Plugin(unittest.TestCase):
                     self.assertRegex(text, rf"(?<![\w-]){re.escape(name)}(?![\w-])")
 
     def test_the_skills_hold_nothing_personal_or_app_specific(self) -> None:
-        for path in (PLUGIN / "skills").rglob("*.md"):
+        for path in [*(PLUGIN / "skills").rglob("*.md"), *(ROOT / source for source in TEMPLATES)]:
             text = path.read_text(encoding="utf-8")
             for word in ("Waypoint", "Runway", "Darkroom", "http://", "https://", "AnthonyPluth"):
                 self.assertNotIn(word, text, path.name)
@@ -251,7 +254,7 @@ class Shipped(unittest.TestCase):
         targets = set(shipped())
         expected = {Path(".claude/skills", f"fleet-{name}", "SKILL.md") for name in skill_names()}
         others = {Path(".claude/agents/fleet-reviewer.md"), Path(".claude/agents/fleet-dev.md"),
-                  Path(".claude/hooks/fleet-session-start.sh"), Path("tools/fleet")}
+                  Path(".claude/hooks/fleet-session-start.sh"), Path("tools/fleet"), *TEMPLATES.values()}
         self.assertLessEqual(expected | others, targets)
         self.assertEqual({target for target in targets if not target.as_posix().startswith(".claude/skills/")}, others)
         self.assertEqual({target for target in targets if "/references/" in target.as_posix()},
@@ -300,6 +303,62 @@ class Shipped(unittest.TestCase):
         found = vendor.render({Path("plugins/fleet/skills/x/references/more.md"): "Text\n"}, VERSION)
         vendored = found[Path(".claude/skills/fleet-x/references/more.md")]
         self.assertTrue(vendored.text.startswith("<!-- vendored from fleet ") and vendored.text.endswith(" -->\nText\n"))
+
+
+    def test_every_vendored_source_is_in_the_package(self) -> None:
+        include = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["poetry"]["include"]
+        sources = vendor.working_tree(ROOT)
+        self.assertLessEqual({*vendor.FILES}, {*sources})
+        for built in ("sdist", "wheel"):
+            packaged = {path.relative_to(ROOT) for each in include if built in each["format"] for path in ROOT.glob(each["path"])}
+            for source in sources:
+                with self.subTest(built=built, source=source):
+                    self.assertIn(source, packaged, "an installed fleet would sync without it and report success")
+
+
+class Templates(unittest.TestCase):
+    def test_the_templates_replace_an_apps_own(self) -> None:
+        root = copy(self, WAYPOINT, repository=False)
+        for target in TEMPLATES.values():
+            write(root, target.as_posix(), "The app's own.\n")
+        write(root, ".github/ISSUE_TEMPLATE/bug.md", "Another template of the app's.\n")
+        code, out, err = sync(root)
+        self.assertEqual((code, err), (0, ""))
+        for source, target in TEMPLATES.items():
+            with self.subTest(target=target):
+                self.assertIn(f"{target.as_posix()}: replaced ({source.as_posix()})\n", out)
+                text = (root / target).read_text(encoding="utf-8")
+                self.assertEqual(text, vendor.note((ROOT / source).read_text(encoding="utf-8"), VERSION, source))
+        self.assertEqual((root / ".github/ISSUE_TEMPLATE/bug.md").read_text(encoding="utf-8"), "Another template of the app's.\n")
+        self.assertEqual(drift.drift(root)[0], [])
+
+    def test_the_vendored_line_is_a_comment_where_github_reads_the_file(self) -> None:
+        line = "vendored from fleet v5.0.0 (templates/github/"
+        lines = {source.name: shipped()[target].text.splitlines() for source, target in TEMPLATES.items()}
+        self.assertTrue(lines["config.yml"][0].startswith(f"# {line}"))
+        self.assertEqual(lines["config.yml"][1:], ["blank_issues_enabled: true"])
+        self.assertEqual((lines["agent-task.md"][0], lines["agent-task.md"][2]), ("---", "name: Agent task"))
+        self.assertTrue(lines["agent-task.md"][1].startswith(f"# {line}"))
+        self.assertTrue(lines["pull_request_template.md"][0].startswith(f"<!-- {line}"))
+        self.assertTrue(lines["pull_request_template.md"][0].endswith(" -->"))
+
+    def test_the_issue_template_and_the_skill_list_the_same_sections(self) -> None:
+        template = (ROOT / "templates/github/ISSUE_TEMPLATE/agent-task.md").read_text(encoding="utf-8")
+        skill = (PLUGIN / "skills/agent-task/SKILL.md").read_text(encoding="utf-8")
+        fallback = skill.split("\n## Sections\n", 1)[1].split("\n## ", 1)[0]
+        names = re.findall(r"^\*\*(.+)\*\*$", template, re.MULTILINE)
+        self.assertEqual(names, ["Context", "Scope", "Out of scope", "Acceptance criteria", "Tests", "Depends on", "Model"])
+        self.assertEqual(names, re.findall(r"^- \*\*(.+?)\*\*: ", fallback, re.MULTILINE))
+        self.assertIn("(without one, Context, Scope, Out of scope, Acceptance criteria, Tests, Depends on and Model)", skill)
+        self.assertNotRegex(template, r"(?m)^#")
+        for name in names:
+            with self.subTest(section=name):
+                self.assertRegex(template, rf"\n\*\*{name}\*\*\n\n<!-- [^\n]+ -->\n")
+
+    def test_the_pull_request_template_keeps_the_verification_markers(self) -> None:
+        lines = (ROOT / "templates/github/pull_request_template.md").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([lines.count(marker) for marker in (verification.BEGIN, verification.END)], [1, 1])
+        self.assertLess(lines.index("## Verification"), lines.index(verification.BEGIN))
 
 
 class Fixtures(unittest.TestCase):
@@ -406,6 +465,8 @@ class OwnCopies(unittest.TestCase):
         write(root, "plugins/fleet/skills/newer/references/more.md", "More.\n")
         write(root, "plugins/fleet/skills/newer/SKILL.md", "---\nname: newer\ndescription: d\n---\nBody.\n")
         shutil.rmtree(root / ".claude/agents")
+        shutil.rmtree(root / ".github/ISSUE_TEMPLATE")
+        write(root, ".github/pull_request_template.md", "Edited.\n")
         write(root, ".claude/skills/fleet-agent-task/SKILL.md", "Edited.\n")
         broken = root / "tests/fixtures/consumer-waypoint/AGENTS.md"
         broken.write_text(broken.read_text(encoding="utf-8").replace("<!-- fleet:end mistakes -->\n", "", 1), encoding="utf-8")

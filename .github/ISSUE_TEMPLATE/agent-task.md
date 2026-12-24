@@ -1,30 +1,39 @@
 ---
+# vendored from fleet (templates/github/ISSUE_TEMPLATE/agent-task.md) by `fleet sync --self`; edit the source, not here: `fleet self-check` fails on any change
 name: Agent task
 about: One piece of work for one agent session (AGENTS.md, "Starting work")
 title: ""
 labels: []
 ---
 
-<!-- One issue, one session, one pull request. Write each paragraph or list item as one line. The repository is public: nothing personal (no household member, host, account or token, and nothing from a real instance of an app), here or in the work; describe a case in general terms with made-up values. -->
+<!-- One issue, one session, one pull request. Write each paragraph or list item as one line. Nothing personal and nothing from a real instance of the app, here or in the work: describe a case in general terms with made-up values. -->
 
-## Scope
+**Context**
 
-<!-- What changes, and what's left out on purpose. Name the decisions a consumer would notice (inputs, status names, defaults, AGENTS blocks), so the agent doesn't have to choose them. Name the files or areas it touches. -->
+<!-- Why the work is needed and what exists today, with the real file names, commands and statuses. -->
 
-## Acceptance criteria
+**Scope**
 
-<!-- How the result is checked, each one something the pull request can show: a test that fails before the change, `make check`, a green `Self-test` case, a fleet check with its examples. -->
+<!-- What to build, as a list. Name the decisions a user would notice (wording, what's shown, defaults), so the agent doesn't have to choose them, and the files or areas it touches. -->
+
+**Out of scope**
+
+<!-- What's left out on purpose, and the neighbouring work another issue does (name that issue). -->
+
+**Acceptance criteria**
+
+<!-- How the result is checked, each one something the pull request can show: a test that fails before the change, `make check`, `make verify` screenshots of named pages for anything on screen, a lint or Semgrep rule with its examples. -->
 
 - [ ] `make check` passes
 
-## Checks that will hold it
+**Tests**
 
-<!-- The lint rule, fleet check or test that keeps this from regressing ("a correction becomes a check"). "None" is a fine answer. -->
+<!-- The test files to add or extend; the lint rule, fleet check or test that will hold the change from now on ("a correction becomes a check"; "none" is a fine answer); and which of AGENTS.md's promises it touches, where the app has them. -->
 
-## Depends on
+**Depends on**
 
-<!-- Issues that must merge first, or "nothing". A change that touches the same files as another open pull request lands after it. -->
+<!-- Issues that must merge first, or "nothing". A change that adds a migration or touches the same files as another open pull request lands after it. -->
 
-## Model
+**Model**
 
 <!-- Opus or Sonnet, per CLAUDE.md's routing, and why if it isn't obvious. -->
