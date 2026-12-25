@@ -21,7 +21,7 @@ HELP = ("start an agent on an Agent task issue when the repository owner adds th
 Json = dict[str, Any]
 
 DEFAULT_LABEL = "agent:start"
-DEFAULT_MODEL = "sonnet"
+DEFAULT_MODEL = "opus"
 MODELS = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5"}
 MODEL_ID = re.compile(r"^claude-[a-z0-9]+(?:-[a-z0-9]+)*$")
 DISPLAY = re.compile(r"^claude-(?P<family>[a-z]+)-(?P<version>[0-9]+(?:-[0-9]+)*)$")
@@ -207,9 +207,10 @@ def prompt(plan: Plan) -> str:
         "",
         "- Change only what the issue asks for, in this checkout. Don't change anything under `.github/workflows/` or "
         "`.agent-task/`: a change to either is refused, and then nothing is published.",
-        "- Run the checks the issue and `AGENTS.md` name, where your tools allow. A command you aren't allowed is "
-        "denied; don't look for another way to run it. Say in the description which checks ran and with what result, "
-        "and which couldn't run and why.",
+        "- Run the tests your change touches and the checks the issue and `AGENTS.md` name, where your tools allow. "
+        "Where they allow only a full run (`make check`, `make test`), run that once: this is a CI runner, and the pull "
+        "request's own checks wait for the owner. A command you aren't allowed is denied; don't look for another way to "
+        "run it. Say in the description which checks ran and with what result, and which couldn't run and why.",
         "- Commit the change on the current branch with `git add` and `git commit`, as `AGENTS.md` asks. End each commit "
         f"message with the trailer `Co-Authored-By: {name} <noreply@anthropic.com>`. Leave nothing of the change "
         "uncommitted.",

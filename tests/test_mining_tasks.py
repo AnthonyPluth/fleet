@@ -120,6 +120,8 @@ class TickTest(unittest.TestCase):
         self.assertIn("The row's proposal: a test of the failing path", text)
         self.assertIn(f"[#{REPORT}](https://github.com/{REPO}/issues/{REPORT})", text)
         self.assertIn("- [ ] The check, guidance or fake named in Scope exists and a test shows it catches the case.", text)
+        self.assertIn(f"- [ ] {rm.CI_CRITERION}\n", text)
+        self.assertNotIn("make check", text)
         self.assertIn("## Depends on\n\nNothing.\n", text)
         self.assertIn("## Model\n\nOpus.\n", text)
         self.assertIn("**Pull requests**: [#10]", text)

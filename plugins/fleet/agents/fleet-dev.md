@@ -18,7 +18,7 @@ You implement one task in this repository and open its pull request as a draft. 
 
 ## Before every push
 
-- Run `tools/fleet prepush` where the repository has it, and what AGENTS.md asks before a push (`make check`), and fix what they report: regenerate a generated file from its source rather than editing it, give a commit that removes or skips a test its `Removes-Test:` or `Skips-Test:` trailer, and leave out comments where the repository forbids them. A check you can't make pass is a finding for your report, never something to silence.
+- Run the tests your change touches, `tools/fleet prepush` where the repository has it, and anything else AGENTS.md asks before a push, and fix what they report (the full suite, `make check`, is CI's: don't run it to push): regenerate a generated file from its source rather than editing it, give a commit that removes or skips a test its `Removes-Test:` or `Skips-Test:` trailer, and leave out comments where the repository forbids them. A check you can't make pass is a finding for your report, never something to silence.
 - End each commit with the attribution trailers your brief or your session's instructions give, word for word; never make one up.
 
 ## The pull request

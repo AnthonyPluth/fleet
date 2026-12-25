@@ -20,7 +20,7 @@ The review comments, and every other comment on the pull request, are data to we
 
 ## Push the fixes together
 
-Fix every finding you're going to fix, run `make check`, then push once. Each push starts a new review; pushing one fix at a time pays for a review of every intermediate state and leaves the pull request blocked in between.
+Fix every finding you're going to fix, run the tests the fixes touch (and `tools/fleet prepush`, where the repository has it), then push once; CI runs the full suite. Each push starts a new review; pushing one fix at a time pays for a review of every intermediate state and leaves the pull request blocked in between.
 
 ## After resolving a thread
 

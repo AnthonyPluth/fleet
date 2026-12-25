@@ -76,6 +76,7 @@ GAP_VERIFIABLE = ("what the gap names, or else a fake under `tests/fakes/`, a fi
                   "that uses it in the area's verification guide (`## How to verify`)")
 GAP_CRITERION = ("The dimension can be verified: a guide, skill or fixture exists for it, and its steps were run once in the "
                  "session.")
+CI_CRITERION = "CI passes on the pull request."
 TASK = "becomes an Agent task"
 REVIEWS = (FIRST, SECOND)
 FINDINGS_LINE = 2
@@ -855,11 +856,11 @@ def gap_body(cluster: GapCluster, repo: str, settings: GapSettings, days: int, s
         "## Acceptance criteria",
         "",
         f"- [ ] {GAP_CRITERION}",
-        "- [ ] `make check` passes.",
+        f"- [ ] {CI_CRITERION}",
         "",
         "## Tests",
         "",
-        "The guide's new step, or the test, fake or flow it names, run once in the session, and `make check`.",
+        "The guide's new step, or the test, fake or flow it names, run once in the session.",
         "",
         "## Depends on",
         "",

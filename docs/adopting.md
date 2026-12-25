@@ -369,7 +369,7 @@ jobs:
 | Input | Default | What |
 | --- | --- | --- |
 | `start-label` | `agent:start` | The label whose addition by the owner starts the agent |
-| `default-model` | `sonnet` | The model when the issue's Model section names none: `haiku`, `sonnet`, `opus` or a model id |
+| `default-model` | `opus` | The model when the issue's Model section names none: `haiku`, `sonnet`, `opus` or a model id |
 | `timeout-minutes` | `60` | The most the agent job may run, in minutes |
 | `allowed-tools` | `git status`, `git diff`, `git log`, `git show`, `git add` and `git commit`, `make check`, `make test` | The commands the agent may run, as Claude Code allow rules, comma-separated; every other command is denied |
 | `setup` | none | A command run in the checkout before the agent starts, with no secret, such as `make setup` |
@@ -411,7 +411,7 @@ Each command finds the app's root as the nearest `pyproject.toml` up from the wo
 
 ### Before pushing
 
-`fleet prepush` runs the checks that take seconds before a push rather than after CI fails on them: the commit trailers (a removed test's `Removes-Test:`), the generated files and the skills, the drift of fleet's content, and the app's own fast commands, listed in `[tool.fleet.prepush]`. Each command runs with `sh -c` from the app's root; without the table, only the two fleet steps run. Keep it to what takes seconds (lint, types, a generated file's check) and leave the whole test suite to `make check` and CI. For example, for a Python app with a Svelte frontend in `frontend/` whose `package.json` has `lint` and `check` scripts:
+`fleet prepush` runs the checks that take seconds before a push rather than after CI fails on them: the commit trailers (a removed test's `Removes-Test:`), the generated files and the skills, the drift of fleet's content, and the app's own fast commands, listed in `[tool.fleet.prepush]`. Each command runs with `sh -c` from the app's root; without the table, only the two fleet steps run. Keep it to what takes seconds (lint, types, a generated file's check): an agent runs the tests its change touches beside it, and the full suite (`make check`) is CI's, as the `starting-work` and `git-and-prs` blocks say. For example, for a Python app with a Svelte frontend in `frontend/` whose `package.json` has `lint` and `check` scripts:
 
 ```toml
 [tool.fleet.prepush]
@@ -675,7 +675,7 @@ fleet ships the parts of `AGENTS.md` the apps share as blocks, one file each in 
 - **An app item** (human-judged: why no check can express it). …
 ```
 
-Inside the markers is fleet's file at the marker's version, byte for byte; everything outside them is the app's. App items go after a block, under the same heading ("Mistakes that keep coming back" opens with fleet's rule and shared items; the app's own follow).
+Inside the markers is fleet's file at the marker's version, byte for byte; everything outside them is the app's. App items go after a block, under the same heading. "Mistakes that keep coming back" opens with fleet's rule and shared items (Failure paths, Access that outlives the person, Undo and restore, GitHub Actions, Layout, Verification that doesn't cover the change, Private data in logs, Personal data in the repository, Time zones, Tests that share the database); the app's own follow. What an app adds to a shared item (its lint rule or helper, what counts as private there) is one line of its own after the block, under exactly the shared title (`- **Private data in logs** (partly checked: …). …`): findings cite the title as their `kind`, and `fleet review-mine` takes the state of the last item with a title, so the kind stays one and shows the app's check.
 
 | Command | What it does | Exit codes |
 | --- | --- | --- |
@@ -791,7 +791,7 @@ jobs:
 
 ## Verification records
 
-"Done means checked" lives in the pull request's description, where no tool could read it. A verification record puts it in a table there, one dimension of the change per row, that `fleet checks` parses, the reviews read and the monthly report counts. It stays in the description: no per-pull-request file is committed. "Testing" keeps saying what was run (`make check`, specific tests); "Verification" says, per behaviour the change touches, whether it was verified and on what evidence, and names every gap. Agents write it with the `fleet-verify-change` skill (vendored by `fleet sync`) before marking the pull request ready; the `git-and-prs` block says so where the table below is set.
+"Done means checked" lives in the pull request's description, where no tool could read it. A verification record puts it in a table there, one dimension of the change per row, that `fleet checks` parses, the reviews read and the monthly report counts. It stays in the description: no per-pull-request file is committed. "Testing" keeps saying what was run (the tests the change touches); "Verification" says, per behaviour the change touches, whether it was verified and on what evidence, and names every gap. Agents write it with the `fleet-verify-change` skill (vendored by `fleet sync`) before marking the pull request ready; the `git-and-prs` block says so where the table below is set.
 
 An app turns it on in `pyproject.toml`; the table's presence is the switch:
 

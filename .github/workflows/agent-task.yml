@@ -45,7 +45,7 @@ on:
       default-model:
         description: The model when the issue's Model section names none (haiku, sonnet, opus, or a model id).
         type: string
-        default: sonnet
+        default: opus
       timeout-minutes:
         description: The most the agent may run, in minutes.
         type: number

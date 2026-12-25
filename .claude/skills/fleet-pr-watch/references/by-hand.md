@@ -6,7 +6,7 @@
 | Command | By hand |
 | --- | --- |
 | `tools/fleet ci-why <number>` | the pull request's head commit, its check runs (`gh api repos/{owner}/{repo}/commits/{sha}/check-runs`), and the log of each failed one, read for its first error |
-| `tools/fleet prepush` | what AGENTS.md asks before a push (`make check`) |
+| `tools/fleet prepush` | what AGENTS.md asks before a push: the tests the change touches and the repository's linters, not the full suite, which CI runs |
 | `tools/fleet pr-answer <number>` | resolve each bot thread you fixed or answered (`fleet-review-guidance`), then comment `@codex review` where the repository uses that reviewer |
 | `tools/fleet quiet -- <command>` | the command itself, with its output cut to the failures (`tail`, or the test runner's quiet flag) |
 

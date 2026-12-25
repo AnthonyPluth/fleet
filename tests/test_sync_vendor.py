@@ -147,6 +147,21 @@ class Plugin(unittest.TestCase):
         self.assertIn("the merge gate marks a draft ready by itself", verify)
         self.assertNotIn("## Before marking ready", verify)
 
+    def test_nothing_shipped_asks_for_the_full_suite_before_a_push(self) -> None:
+        sources = [path for base in ("plugins/fleet", "templates") for path in sorted((ROOT / base).rglob("*")) if path.is_file()]
+        self.assertGreater(len(sources), 15)
+        for path in sources:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if re.search(r"make check|make test\b|full suite", line):
+                    with self.subTest(file=path.relative_to(ROOT).as_posix(), line=line[:120]):
+                        self.assertRegex(line, r"\bCI\b")
+        push = {name: (PLUGIN / name).read_text(encoding="utf-8") for name in (
+            "agents/fleet-dev.md", "skills/review-guidance/SKILL.md", "skills/verification-loop/SKILL.md",
+            "skills/pr-watch/references/by-hand.md")}
+        for name, text in push.items():
+            with self.subTest(names_the_targeted_tests=name):
+                self.assertRegex(text, r"the tests (your|the) (change|fixes) touch")
+
     def test_the_skills_carry_the_owner_rules(self) -> None:
         text = {name: (PLUGIN / "skills" / name / "SKILL.md").read_text(encoding="utf-8") for name in BASE_SKILLS}
         for phrase in ("Never silence a rule", ".semgrep/examples/", "# ruleid:", "# ok:", "parenthesis"):

@@ -140,8 +140,12 @@ class Miner:
 class MistakesTest(unittest.TestCase):
     def test_reads_each_item_s_state_from_its_parenthesis(self) -> None:
         items = rm.mistakes(AGENTS)
-        self.assertEqual(sorted(items), ["access that outlives the person", "failure paths", "github actions", "layout", "undo and restore",
-                                         "verification that doesn t cover the change"])
+        self.assertEqual(sorted(items), ["access that outlives the person", "failure paths", "github actions", "layout",
+                                         "personal data in the repository", "private data in logs", "tests that share the database",
+                                         "time zones", "undo and restore", "verification that doesn t cover the change"])
+        for name, state in (("private data in logs", rm.PARTLY), ("personal data in the repository", rm.HUMAN),
+                            ("time zones", rm.PARTLY), ("tests that share the database", rm.HUMAN)):
+            self.assertEqual(items[name].state, state, name)
         self.assertEqual(items["verification that doesn t cover the change"].state, rm.PARTLY)
         self.assertEqual(items["failure paths"].state, rm.HUMAN)
         self.assertEqual(items["github actions"].state, rm.PARTLY)
@@ -156,6 +160,12 @@ class MistakesTest(unittest.TestCase):
         self.assertEqual(items["odd"], rm.Item("Odd", rm.CHECKED, "tests/test_odd.py"))
         self.assertEqual(items["human"].state, rm.HUMAN)
         self.assertNotIn("not this", items)
+
+    def test_an_apps_line_under_a_shared_title_is_one_kind_with_the_apps_check(self) -> None:
+        end = "<!-- fleet:end mistakes -->\n"
+        items = rm.mistakes(AGENTS.replace(end, f"{end}\n- **Private data in logs** (checked: demo-log-helper). The app's own line.\n"))
+        self.assertEqual(sorted(items), sorted(rm.mistakes(AGENTS)))
+        self.assertEqual(items["private data in logs"], rm.Item("Private data in logs", rm.CHECKED, "demo-log-helper"))
 
     def test_a_missing_file_gives_no_items(self) -> None:
         self.assertEqual(rm.read_mistakes(Path(tempfile.gettempdir()) / "no-such-agents.md"), {})
@@ -245,9 +255,9 @@ class TableTest(unittest.TestCase):
         ])
 
     def test_a_kind_unknown_to_agents_md_is_listed_by_its_own_name(self) -> None:
-        records = {(n, "agent-review"): ("2026-08-01T00:00:00Z", [finding("Time zones")]) for n in (1, 2)}
+        records = {(n, "agent-review"): ("2026-08-01T00:00:00Z", [finding("Tablet layout")]) for n in (1, 2)}
         rows = self.rows(records)
-        self.assertEqual([(r.id, r.kind, r.state, r.check) for r in rows], [("repeated:time-zones", "Time zones", rm.UNLISTED, rm.DEFAULT_CHECK)])
+        self.assertEqual([(r.id, r.kind, r.state, r.check) for r in rows], [("repeated:tablet-layout", "Tablet layout", rm.UNLISTED, rm.DEFAULT_CHECK)])
         self.assertEqual(self.rows({}), [])
 
     def test_the_usual_check_type_stands_in_when_no_reviewer_named_one(self) -> None:
@@ -885,7 +895,8 @@ class GapIssuesTest(unittest.TestCase):
         body = issue["body"]
         for heading in ("## Context", "## Scope", "## Out of scope", "## Acceptance criteria", "## Tests", "## Depends on", "## Model"):
             self.assertIn(f"\n{heading}\n", body)
-        self.assertIn(f"- [ ] {rm.GAP_CRITERION}\n", body)
+        self.assertIn(f"- [ ] {rm.GAP_CRITERION}\n- [ ] {rm.CI_CRITERION}\n", body)
+        self.assertNotIn("make check", body)
         self.assertIn("The dimension can be verified: a guide, skill or fixture exists for it, and its steps were run once in the session.", body)
         self.assertIn(f"- [#22](https://github.com/{REPO}/pull/22): `Bank sync (retry)`", body)
         self.assertNotIn("Totals", body)
