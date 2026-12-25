@@ -395,6 +395,7 @@ class Fixtures(unittest.TestCase):
         command = next(line for line in outside.splitlines() if line.startswith("- `make check`: "))
         for phrase in ('"fleet CI" runs it on every pull request', "don't run it to push", "`make lint self-check workflows plugin`"):
             self.assertIn(phrase, command)
+        self.assertIn("the block's `tests.test_x` form, right in the apps, fails here", outside)
         self.assertNotIn("Run it before pushing", outside)
         self.assertNotIn("shows `make check`'s output", outside)
 

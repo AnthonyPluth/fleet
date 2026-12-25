@@ -51,6 +51,7 @@ Instructions for AI coding agents working in fleet, the shared agent build safeg
 - **Subagents make their own worktree** under `.claude/worktrees/` (ignored by `.gitignore`), from the session's checkout, and push from there. A session whose working directory isn't a git repository can't create one for them.
 - **Skills have two homes.** fleet's skills are under `.claude/skills/fleet-*` and are changed in fleet; the app's own are under `.claude/skills/`; skills go nowhere else (`fleet checks` checks it: `skill-homes`).
 <!-- fleet:end working-in-a-container -->
+- **One test module in fleet is `PYTHONPATH=tests poetry run python -m unittest test_x`.** The tests import their helpers by name, so the block's `tests.test_x` form, right in the apps, fails here.
 - fleet's own session-start hook is its plugin's (`plugins/fleet/hooks/session-start.sh`, configured by `.claude/hooks/fleet.conf`), and `.claude/hooks/session-start.local.sh` runs `make setup`; outside a cloud session, run `make setup` once yourself.
 - fleet's sessions load fleet's own copies of its skills and agents, `.claude/skills/fleet-*` and `.claude/agents/fleet-*.md`: change the source in `plugins/fleet/`, never a copy, then run `poetry run fleet sync --self`. fleet has no `tools/fleet`: where a skill or agent names it, run `poetry run fleet` (but for `prepush`: [Commands](#commands)).
 
