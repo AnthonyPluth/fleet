@@ -7,6 +7,7 @@ from pathlib import Path
 from fleet_tools import (
     agent_review,
     agent_task,
+    ci_changes,
     ci_why,
     coverage_floor,
     drift,
@@ -57,6 +58,7 @@ register("no-comments", Command(no_comments.HELP, no_comments.configure, no_comm
 register("coverage-floor", Command(coverage_floor.HELP, coverage_floor.configure, coverage_floor.run))
 register("next-version", Command(next_version.HELP, next_version.configure, next_version.run))
 register("test-timings", Command(test_timings.HELP, test_timings.configure, test_timings.run))
+register("ci-changes", Command(ci_changes.HELP, ci_changes.configure, ci_changes.run))
 register("sync", Command(sync.HELP, sync.configure, sync.run))
 register("drift", Command(drift.HELP, drift.configure, drift.run))
 register("sync-plan", Command(sync_workflow.HELP, sync_workflow.configure, sync_workflow.run))
