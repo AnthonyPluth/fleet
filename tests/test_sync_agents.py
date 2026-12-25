@@ -517,7 +517,7 @@ class SyncSelf(unittest.TestCase):
         self.assertIn("tests/fixtures/consumer-waypoint/tools/fleet: wrote (shim/fleet)\n", out)
         self.assertEqual(state(root), clean)
         code, out, _ = run("--self", "--root", str(root))
-        self.assertEqual((code, out), (0, "fleet sync: fleet's AGENTS.md, CLAUDE.md, skills, agents and fixture consumers match its tree "
+        self.assertEqual((code, out), (0, "fleet sync: fleet's AGENTS.md, CLAUDE.md, skills, agents, templates and fixture consumers match its tree "
                                           "already; nothing changed.\n"))
 
     def test_it_writes_fleets_own_markers_without_a_version_and_takes_none(self) -> None:

@@ -8,13 +8,14 @@ from fleet_tools import agents_md, config, drift, identity, marketplace, release
 HELP = ("sync fleet's content into the consumer at this fleet's commit: the AGENTS.md and CLAUDE.md blocks (replaced, or "
         "inserted under their heading; nothing outside the markers changes), the vendored plugin files (.claude/skills/"
         "fleet-*, .claude/agents/fleet-reviewer.md, .claude/agents/fleet-dev.md, .claude/hooks/fleet-session-start.sh, "
-        "tools/fleet), the ref of fleet's "
+        "tools/fleet) and the pull request and issue templates (.github/pull_request_template.md, .github/ISSUE_TEMPLATE/"
+        "agent-task.md and config.yml, replacing the app's own), the ref of fleet's "
         "marketplace in .claude/settings.json (when it declares one) and .fleet/version "
         "(the version, and the commit its tag points at, which tools/fleet runs fleet at: taken from the workflow pins at "
         "that version, else from `git ls-remote` of the tag, or given as --commit). That commit must be this fleet's "
         "own; --to gives the version the markers, the notes and .fleet/version carry. --self syncs fleet's own "
         "checkout instead: its AGENTS.md and CLAUDE.md blocks and its own copies of the plugin's skills and agents "
-        "(.claude/skills/fleet-*, .claude/agents/fleet-*), none of which carry a version, and its fixture consumers")
+        "(.claude/skills/fleet-*, .claude/agents/fleet-*) and of the templates, none of which carry a version, and its fixture consumers")
 REPOSITORY = "https://github.com/AnthonyPluth/fleet"
 INSTALL = 'uvx --from "git+https://github.com/AnthonyPluth/fleet@<commit>" fleet'
 
@@ -147,7 +148,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--commit", metavar="SHA", help="the commit the tag --to points at, for .fleet/version (default: the "
                         "workflow pins' at that version, else the tag's from `git ls-remote`)")
     parser.add_argument("--self", action="store_true", help="fleet's own checkout instead of a consumer: its AGENTS.md "
-                        "and CLAUDE.md blocks and its copies of the plugin's skills and agents (.claude/), with no version in "
+                        "and CLAUDE.md blocks and its copies of the plugin's skills and agents (.claude/) and the templates (.github/), with no version in "
                         "their markers and notes, and its fixture consumers (tests/fixtures/consumer-*) from its own tree, each "
                         "at the version its markers and .fleet/version already carry (the "
                         f"fixtures' is frozen at {release.FIXTURE_VERSION})")
@@ -190,6 +191,6 @@ def run_self(args: argparse.Namespace) -> int:
         return 2
     for change in changes:
         print(change)
-    print(f"fleet sync: {root.name}'s AGENTS.md, CLAUDE.md, skills, agents and fixture consumers match its tree"
+    print(f"fleet sync: {root.name}'s AGENTS.md, CLAUDE.md, skills, agents, templates and fixture consumers match its tree"
           + ("" if changes else " already; nothing changed") + ".")
     return 0

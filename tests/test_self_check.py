@@ -102,6 +102,8 @@ class OwnCopiesTest(unittest.TestCase):
         write(root, "plugins/fleet/skills/x/SKILL.md", "---\nname: x\ndescription: d\n---\nBody.\n")
         write(root, "plugins/fleet/skills/x/references/more.md", "More.\n")
         write(root, "plugins/fleet/agents/fleet-dev.md", "---\nname: fleet-dev\ndescription: d\n---\nBody.\n")
+        write(root, "templates/github/pull_request_template.md", "## What\n")
+        write(root, "templates/github/ISSUE_TEMPLATE/agent-task.md", "---\nname: Agent task\n---\n\n**Context**\n")
         vendor.sync(root, None, vendor.own(root))
         self.assertEqual(self_check.check(root), [])
         return root
@@ -112,7 +114,11 @@ class OwnCopiesTest(unittest.TestCase):
              "differs from plugins/fleet/skills/x/references/more.md; edit the source, never the copy, then `poetry run fleet sync "
              "--self`"),
             ("missing", ".claude/agents/fleet-dev.md", None,
-             "missing; fleet's own sessions load it (`poetry run fleet sync --self` writes it from plugins/fleet/agents/fleet-dev.md)"),
+             "missing; `poetry run fleet sync --self` writes it from plugins/fleet/agents/fleet-dev.md"),
+            ("an edited template", ".github/pull_request_template.md", "## What\n",
+             "differs from templates/github/pull_request_template.md; edit the source, never the copy, then `poetry run fleet sync --self`"),
+            ("a missing template", ".github/ISSUE_TEMPLATE/agent-task.md", None,
+             "missing; `poetry run fleet sync --self` writes it from templates/github/ISSUE_TEMPLATE/agent-task.md"),
             ("stray, the owner's", ".claude/skills/fleet-mine/SKILL.md", "---\nname: fleet-mine\ndescription: d\n---\nMine.\n",
              "has no source in plugins/fleet/ (the fleet- prefix is for the plugin's copies: rename it)"),
             ("stray, retired", ".claude/agents/fleet-old.md",
@@ -131,8 +137,7 @@ class OwnCopiesTest(unittest.TestCase):
         root = self.repo()
         source = write(root, "plugins/fleet/skills/y/SKILL.md", "---\nname: y\ndescription: d\n---\nBody.\n")
         self.assertEqual(self_check.check(root), [
-            ".claude/skills/fleet-y/SKILL.md: missing; fleet's own sessions load it (`poetry run fleet sync --self` writes it from "
-            "plugins/fleet/skills/y/SKILL.md)"])
+            ".claude/skills/fleet-y/SKILL.md: missing; `poetry run fleet sync --self` writes it from plugins/fleet/skills/y/SKILL.md"])
         vendor.sync(root, None, vendor.own(root))
         self.assertEqual(self_check.check(root), [])
         source.write_text("---\nname: z\ndescription: d\n---\nBody.\n", encoding="utf-8")

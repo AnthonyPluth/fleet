@@ -11,6 +11,9 @@ FILES = {
     Path("plugins/fleet/agents/fleet-dev.md"): Path(".claude/agents/fleet-dev.md"),
     Path("plugins/fleet/hooks/session-start.sh"): Path(".claude/hooks/fleet-session-start.sh"),
     Path("shim/fleet"): Path("tools/fleet"),
+    Path("templates/github/pull_request_template.md"): Path(".github/pull_request_template.md"),
+    Path("templates/github/ISSUE_TEMPLATE/agent-task.md"): Path(".github/ISSUE_TEMPLATE/agent-task.md"),
+    Path("templates/github/ISSUE_TEMPLATE/config.yml"): Path(".github/ISSUE_TEMPLATE/config.yml"),
 }
 EXECUTABLE = {Path(".claude/hooks/fleet-session-start.sh"), Path("tools/fleet")}
 NOT_IN_FLEET = {Path(".claude/hooks/fleet-session-start.sh"), Path("tools/fleet")}
@@ -182,7 +185,7 @@ def own_errors(root: Path) -> list[str]:
         path = root / target
         source = vendored.source.as_posix()
         if not path.is_file():
-            errors.append(f"{target.as_posix()}: missing; fleet's own sessions load it ({SYNC_SELF} writes it from {source})")
+            errors.append(f"{target.as_posix()}: missing; {SYNC_SELF} writes it from {source}")
         elif path.read_bytes() != vendored.text.encode("utf-8"):
             errors.append(f"{target.as_posix()}: differs from {source}; edit the source, never the copy, then {SYNC_SELF}")
     for target in reserved(root):

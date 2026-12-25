@@ -1,3 +1,4 @@
+<!-- vendored from fleet (templates/github/pull_request_template.md) by `fleet sync --self`; edit the source, not here: `fleet self-check` fails on any change -->
 ## What
 
 <!-- What changed and why, in a few lines. One paragraph per line: don't hard-wrap, GitHub wraps it to the screen. -->

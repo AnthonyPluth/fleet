@@ -159,7 +159,9 @@ def release_notes(fleet: Path) -> list[str]:
 def pull_request_body(found: Plan, changelog: str, later: Sequence[str] = (), added: Unfolded | None = None) -> str:
     where = ", ".join(f"`{name}`" for name in found.files)
     return (f"Syncs fleet's content from {found.content} to {found.pin}, the version the workflow pins carry ({where}): "
-            "the `AGENTS.md` and `CLAUDE.md` blocks between the fleet markers, the vendored `.claude/` files and `tools/fleet`, and "
+            "the `AGENTS.md` and `CLAUDE.md` blocks between the fleet markers, the vendored `.claude/` files and `tools/fleet`, "
+            "the pull request and issue templates (`.github/pull_request_template.md`, `.github/ISSUE_TEMPLATE/agent-task.md` and "
+            "`.github/ISSUE_TEMPLATE/config.yml`; the app's own are replaced), and "
             f"`.fleet/version` (the version, and the pins' commit `{found.commit}`, which `tools/fleet` runs fleet at). "
             "Nothing outside the markers and nothing under `.github/workflows/` changes: Dependabot "
             "bumps the pins, and this pull request follows each bump.\n\n"

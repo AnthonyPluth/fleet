@@ -8,7 +8,8 @@ from pathlib import Path
 from fleet_tools import agents_md, config, identity, marketplace, vendor
 
 HELP = ("check that the consumer's fleet content is fleet's: every AGENTS.md and CLAUDE.md block byte-equal to fleet's at "
-        "the version in its marker, every vendored plugin file byte-equal to fleet's at .fleet/version, fleet's marketplace in "
+        "the version in its marker, every vendored file (the plugin's, tools/fleet, the pull request and issue templates) "
+        "byte-equal to fleet's at .fleet/version, fleet's marketplace in "
         ".claude/settings.json (when it declares one) at that version's tag, one version across the markers and "
         ".fleet/version, that version within the workflow pins, and .fleet/version's commit (line 2, which tools/fleet "
         "runs) the one the pins at that version name. Content at this fleet's own commit is read from this fleet's "
