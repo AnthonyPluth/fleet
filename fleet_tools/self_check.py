@@ -21,6 +21,7 @@ HELP = ("check fleet's own conventions: no release stamp anywhere (no VERSION fi
 
 WORKFLOWS = Path(".github/workflows")
 ACTIONS = Path(".github/actions")
+THE_ACTION = "the action"
 SELF_TEST = "self-test.yml"
 SELF_TEST_REF = "${{github.sha}}"
 FLEET_REPOSITORY = "AnthonyPluth/fleet"
@@ -479,7 +480,7 @@ def step_lists(tree: Node) -> list[tuple[str, list[Node]]]:
         return []
     jobs = tree.get("jobs")
     holders = [(f"job {job_name}", job) for job_name, job in jobs.items()] if isinstance(jobs, dict) else []
-    holders.append(("the action", tree.get("runs", "")))
+    holders.append((THE_ACTION, tree.get("runs", "")))
     found: list[tuple[str, list[Node]]] = []
     for place, holder in holders:
         steps = holder.get("steps") if isinstance(holder, dict) else None
@@ -496,6 +497,10 @@ def check_fleet_checkouts(name: str, tree: Node) -> list[str]:
                 continue
             inputs = step.get("with")
             if not isinstance(inputs, dict) or inputs.get("repository") != FLEET_REPOSITORY:
+                continue
+            if place == THE_ACTION:
+                errors.append(f"{name}: {place} checks out {FLEET_REPOSITORY}, which it never needs: its own files, and the "
+                              "rest of fleet at the same commit, are already on the runner (`$GITHUB_ACTION_PATH`)")
                 continue
             ref = inputs.get("ref")
             if not isinstance(ref, str) or re.sub(r"\s+", "", ref) != FLEET_CHECKOUT_REF:

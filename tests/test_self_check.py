@@ -261,20 +261,20 @@ class FleetRefTest(unittest.TestCase):
     def test_a_setup_action_is_held_to_the_fleet_ref_rules_too(self) -> None:
         name = ".github/actions/y/action.yml"
         checkout = "    - uses: actions/checkout@" + "a" * 40 + "\n      with:\n        repository: AnthonyPluth/fleet\n        ref: "
-        for case, step, errors in (
-                ("a checkout at another ref, unguarded", checkout + "main\n",
-                 [f"{name}: the action checks out AnthonyPluth/fleet at 'main', not `${{{{ inputs.fleet-ref || job.workflow_sha }}}}`",
-                  f"{name}: the action checks out AnthonyPluth/fleet with no `Check fleet's commit` step before it"]),
-                ("reading FLEET_REF", '    - shell: bash\n      run: echo "$FLEET_REF"\n', [f"{name}:6: reads FLEET_REF"]),
+        refused = (f"{name}: the action checks out AnthonyPluth/fleet, which it never needs: its own files, and the rest of "
+                   "fleet at the same commit, are already on the runner (`$GITHUB_ACTION_PATH`)")
+        for case, step, start in (
+                ("a checkout at another ref", checkout + "main\n", refused),
+                ("a checkout at the workflow's ref", checkout + "${{ inputs.fleet-ref || job.workflow_sha }}\n", refused),
+                ("reading FLEET_REF", '    - shell: bash\n      run: echo "$FLEET_REF"\n', f"{name}:6: reads FLEET_REF"),
                 ("setting FLEET_REF", "    - shell: bash\n      run: make x\n      env:\n        FLEET_REF: v9.0.0\n",
-                 [f"{name}:8: sets FLEET_REF (runs.steps.0.env.FLEET_REF)"])):
+                 f"{name}:8: sets FLEET_REF (runs.steps.0.env.FLEET_REF)")):
             with self.subTest(case=case):
                 repo = Repo(self)
                 write(repo.root, name, f"name: Y\nruns:\n  using: composite\n  steps:\n{step}")
                 found = self_check.check(repo.root)
-                self.assertEqual(len(found), len(errors), found)
-                for error, start in zip(found, errors, strict=True):
-                    self.assertTrue(error.startswith(start), error)
+                self.assertEqual(len(found), 1, found)
+                self.assertTrue(found[0].startswith(start), found[0])
 
     def test_a_workflow_no_app_calls_may_use_a_path_in_its_checkout(self) -> None:
         repo = Repo(self)
