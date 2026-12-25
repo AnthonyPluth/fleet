@@ -252,6 +252,18 @@ class DocsTest(unittest.TestCase):
         step = next(line for line in reminder.splitlines() if "first-run issue" in line)
         self.assert_retitle(step, "docs/adopting.md: Deep-scan reminder")
 
+    def test_an_apps_section_still_says_where_a_finding_goes_for_the_reviews_that_load_no_skill(self) -> None:
+        settings = self.section("deep-scan.md", "## Per-app settings")
+        item = next(line for line in settings.splitlines() if line.startswith("2. "))
+        reminder = self.section("adopting.md", "## Deep-scan reminder")
+        step = next(line for line in reminder.splitlines() if "first-run issue" in line)
+        for where, text in {"docs/deep-scan.md: Per-app settings, item 2": item, "docs/adopting.md: Deep-scan reminder": step}.items():
+            with self.subTest(where=where):
+                self.assertIn("in one line", text)
+                self.assertIn("draft security advisory and never into a public issue or pull request text", text)
+                self.assertIn("load no skill", text)
+        self.assertIn("--disable-slash-commands", (ROOT / ".github/scripts/agent-review-run.sh").read_text())
+
     def test_the_skill_records_a_scan_and_retitles_as_the_runbook_says(self) -> None:
         text = (ROOT / "plugins/fleet/skills/deep-scan/SKILL.md").read_text(encoding="utf-8")
         recording = text.split("\n## Record the scan\n", 1)[1].split("\n## ", 1)[0]
