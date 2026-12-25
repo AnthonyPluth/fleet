@@ -14,7 +14,7 @@ HELP = ("check fleet's own conventions: no release stamp anywhere (no VERSION fi
         ".claude/agents/fleet-*) and of the templates (.github/pull_request_template.md, .github/ISSUE_TEMPLATE/) equal to "
         "plugins/fleet/ and templates/github/, none missing and none without a source, fleet's checkouts at "
         "the workflow's own commit behind their guard step, fleet's own actions named `$/.github/actions/<name>` in the "
-        "workflows the apps call and in those actions, the self-test's calls, the agent review's environment on its two review jobs only, "
+        "workflows the apps call and in those actions, no action checking out fleet, the self-test's calls, the agent review's environment on its two review jobs only, "
         "fleet's callers with a write token among the paths its second review always reads, the changelog (CHANGELOG.md frozen at "
         f"{release.FROZEN}, changelog.d/released/ at {release.FOLDED}, every fragment, changelog.d/<name>.md, parsing), "
         "and no doc or workflow naming an event Actions doesn't have")
