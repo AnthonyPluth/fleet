@@ -273,8 +273,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
     actions = parser.add_subparsers(dest="action", metavar="<action>", required=True)
     decide = actions.add_parser("decide", help="which jobs the change can affect, as `jobs`, `web-tests` and the shard numbers",
                                 description="append to $GITHUB_OUTPUT (else print), each as one line of JSON: `jobs`, the jobs that must run; "
-                                            "`web-tests`, \"all\" or the changed paths under frontend/; and `sqlite`, `postgres` and `web`, each "
-                                            "kind's shard numbers")
+                                            "`web-tests`, \"all\" or the changed paths under frontend/src/, as seen from frontend/; and `sqlite`, "
+                                            "`postgres` and `web`, each kind's shard numbers")
     decide.add_argument("--event", required=True, metavar="NAME", help="the run's event: any but pull_request runs everything")
     decide.add_argument("--files", required=True, type=Path, metavar="FILE",
                         help="the pull request's changed files, one `status<TAB>path<TAB>previous path` per line, as jq's @tsv writes them")

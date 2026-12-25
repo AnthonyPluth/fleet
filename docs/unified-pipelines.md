@@ -265,7 +265,7 @@ The app's checks on every pull request and push. Called by the generated `docker
 | Own Semgrep rules | In "Security scans" | In "Security scans" | There, and again in `ci.yml` | "Security scans" only; Darkroom's `semgrep-rules` goes |
 | System packages, browser | None | None | exiftool, noVNC and others; Chromium | Settings |
 
-**Change detection keeps Darkroom's safety:** a change under `.github/`, one that changes `[tool.fleet]` in `pyproject.toml`, or a list too long to read runs everything, whatever `backend-only` says. Any other `pyproject.toml` change follows the settings: backend only in Runway and Waypoint, as today, and the settings come from the base commit, so a pull request can't switch off its own tests. Darkroom sets no `backend-only`, so only a docs-only change skips anything there, as today.
+**Change detection keeps Darkroom's safety:** a change under `.github/`, one that changes `[tool.fleet]` in `pyproject.toml`, or a list too long to read runs everything, whatever `backend-only` says. Any other `pyproject.toml` change follows the settings: backend only in Runway and Waypoint, as today, and the settings come from the base commit, so a pull request can't switch off its own tests. Darkroom sets no `backend-only`, so only a docs-only change skips anything there, as today. `fleet ci-changes` refuses a key of `[tool.fleet.ci]` that it doesn't know, so the task that puts the other settings of this design in that table adds them to its list (`fleet_tools/ci_changes.py`) in the same release.
 
 **Sharding: Waypoint's `tools/shard_tests.py`, as `fleet shard-tests`.**
 
