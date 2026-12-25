@@ -439,9 +439,9 @@ cd .fleet
 
 | Command | What it does |
 | --- | --- |
-| `run INDEX TOTAL --root DIR [--weights FILE] [--split-from N] [--ids-dir DIR] -- ARGUMENTS` | Runs shard INDEX of TOTAL with [unittest-parallel](https://pypi.org/project/unittest-parallel/) and the arguments after `--`. With `--ids-dir`, writes `shard-INDEX.json` there: the tests this runner found and the ones it chose. A shard left with no tests fails (`shard 5 of 6 has no tests: lower the number of shards`). |
+| `run INDEX TOTAL --root DIR [--weights FILE] [--split-from N] [--ids-dir DIR] -- ARGUMENTS` | Runs shard INDEX of TOTAL with [unittest-parallel](https://pypi.org/project/unittest-parallel/) and the arguments after `--`. With `--ids-dir`, writes `shard-INDEX.json` there: the tests this runner found and the ones it chose. A shard left with no tests fails (`shard 5 of 6 has no tests: lower the number of shards`), and so does a run that ends before it has looked for any. |
 | `covered DIR --total N` | Reads those files, at any depth in DIR, and fails unless all N shards wrote one, found the same tests and between them chose each exactly once. Any Python runs it. |
-| `check [TOTALS ...] --root DIR [--weights FILE] [--split-from N]` | The same proof before any run: finds the tests in `tests/`, runs none, and checks the split for each number of shards given (1 to 12 by default), then prints the size of each shard for the largest. Fails when a test module can't be imported, since its tests are then unknown. |
+| `check [TOTALS ...] --root DIR [--weights FILE] [--split-from N]` | The same proof before any run. For each number of shards given (1 to 12 by default) it finds the tests in `tests/` once per shard, through the selection `run` makes, and runs none; then it prints the size of each shard for the largest number. Fails when a test module can't be imported, since its tests are then unknown. |
 | `weights TIMINGS_DIR --to FILE` | Writes the weights file, each class's seconds, from the files `TimingResult` wrote (below). With no timings there, it fails and leaves FILE as it was. |
 | `jobs` | Prints how many test processes suit the machine: its CPUs, but at least 4 and at most 16. |
 

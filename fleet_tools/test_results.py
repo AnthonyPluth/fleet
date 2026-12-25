@@ -1,16 +1,18 @@
+import html
 import importlib
 import json
 import os
-import re
 import time
 import unittest
 import uuid
-import xml.etree.ElementTree as ET
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 from typing import Any, TypeAlias
 
-NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+NOT_XML = {code: "?" for code in (*range(0x20), *range(0xD800, 0xE000), 0xFFFE, 0xFFFF) if chr(code) not in "\t\n\r"}
+KEPT_IN_ATTRIBUTES = {ord(char): f"&#{ord(char)};" for char in "\t\n\r"}
 MESSAGE_LENGTH = 200
 WORST_FIRST = ("error", "failure", "success", "skipped")
 
@@ -26,13 +28,33 @@ def method_name(test: unittest.TestCase) -> str:
 
 
 def xml_text(text: str) -> str:
-    return NOT_XML.sub("?", text)
+    return html.escape(text.translate(NOT_XML))
+
+
+def xml_attributes(**values: str) -> str:
+    return "".join(f' {name}="{xml_text(value).translate(KEPT_IN_ATTRIBUTES)}"' for name, value in values.items())
+
+
+@dataclass(frozen=True)
+class Case:
+    classname: str
+    name: str
+    seconds: float
+    outcome: str
+    text: str
+
+    def xml(self) -> str:
+        case = f"<testcase{xml_attributes(classname=self.classname, name=self.name, time=f'{self.seconds:.3f}')}"
+        if self.outcome == "success":
+            return f"{case} />"
+        message = self.text.splitlines()[0][:MESSAGE_LENGTH] if self.text else ""
+        return f"{case}><{self.outcome}{xml_attributes(message=message)}>{xml_text(self.text)}</{self.outcome}></testcase>"
 
 
 class JUnitResult(unittest.TextTestResult):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._cases: list[ET.Element] = []
+        self._cases: list[Case] = []
         self._outcomes: list[tuple[str, str]] | None = None
         self._began = 0.0
 
@@ -55,13 +77,10 @@ class JUnitResult(unittest.TextTestResult):
             self._outcomes.append((kind, text))
 
     def _add_case(self, test: unittest.TestCase, seconds: float, outcomes: list[tuple[str, str]]) -> None:
-        case = ET.Element("testcase", classname=class_name(test), name=xml_text(method_name(test)), time=f"{seconds:.3f}")
         worst = min((kind for kind, _ in outcomes), key=WORST_FIRST.index)
-        if worst != "success":
-            wanted = ("skipped",) if worst == "skipped" else ("error", "failure")
-            text = xml_text("\n".join(text for kind, text in outcomes if kind in wanted))
-            ET.SubElement(case, worst, message=text.splitlines()[0][:MESSAGE_LENGTH] if text else "").text = text
-        self._cases.append(case)
+        wanted = ("skipped",) if worst == "skipped" else ("error", "failure")
+        text = "\n".join(text for kind, text in outcomes if kind in wanted)
+        self._cases.append(Case(class_name(test), method_name(test), seconds, worst, text))
 
     def addSuccess(self, test: unittest.TestCase) -> None:
         super().addSuccess(test)
@@ -83,7 +102,7 @@ class JUnitResult(unittest.TextTestResult):
 
     def addSkip(self, test: unittest.TestCase, reason: str) -> None:
         super().addSkip(test, reason)
-        self._record(test, "skipped", reason)
+        self._record(test, "skipped", str(reason))
 
     def addExpectedFailure(self, test: unittest.TestCase, err: ExcInfo) -> None:
         super().addExpectedFailure(test, err)
@@ -98,12 +117,12 @@ class JUnitResult(unittest.TextTestResult):
         directory = os.environ.get("JUNIT_DIR")
         if not directory or not self._cases:
             return
-        counts = {plural: str(sum(case.find(kind) is not None for case in self._cases))
-                  for plural, kind in (("failures", "failure"), ("errors", "error"), ("skipped", "skipped"))}
-        suite = ET.Element("testsuite", {"name": os.environ.get("JUNIT_SUITE") or "tests", "tests": str(len(self._cases)), **counts})
-        suite.extend(self._cases)
+        counts = Counter(case.outcome for case in self._cases)
+        suite = xml_attributes(name=os.environ.get("JUNIT_SUITE") or "tests", tests=str(len(self._cases)), failures=str(counts["failure"]),
+                               errors=str(counts["error"]), skipped=str(counts["skipped"]))
+        text = f"<?xml version='1.0' encoding='utf-8'?>\n<testsuite{suite}>{''.join(case.xml() for case in self._cases)}</testsuite>"
         Path(directory).mkdir(parents=True, exist_ok=True)
-        ET.ElementTree(suite).write(Path(directory) / f"{uuid.uuid4().hex}.xml", encoding="utf-8", xml_declaration=True)
+        (Path(directory) / f"{uuid.uuid4().hex}.xml").write_text(text, encoding="utf-8")
 
 
 def app_counters() -> tuple[dict[str, float], list[int]]:

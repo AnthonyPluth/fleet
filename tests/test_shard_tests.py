@@ -19,6 +19,31 @@ from fleet_tools import cli, shard_tests
 FAKES = Path(__file__).resolve().parent / "fakes"
 TWO_CLASSES = "import unittest\n\n\nclass {0}(unittest.TestCase):\n    def test_one(self):\n        pass\n\n    def test_two(self):\n        pass\n"
 
+ONE_TEST = "import unittest\n\n\nclass {0}(unittest.TestCase):\n    def test_one(self):\n        pass\n"
+SHARDED_AT_EVERY_DEPTH = """import contextlib, sys, unittest
+from fleet_tools import cli, shard_tests
+
+
+@contextlib.contextmanager
+def choosing(choose):
+    original = unittest.TestLoader.discover
+    unittest.TestLoader.discover = lambda self, *args, **kwargs: choose(original(self, *args, **kwargs))
+    try:
+        yield
+    finally:
+        unittest.TestLoader.discover = original
+
+
+shard_tests.choosing = choosing
+sys.exit(cli.main({argv!r}))
+"""
+LOAD_TESTS = """from pathlib import Path
+
+
+def load_tests(loader, standard_tests, pattern):
+    standard_tests.addTests(loader.discover(str(Path(__file__).parent), pattern=pattern or "test*.py", top_level_dir="."))
+    return standard_tests
+"""
 
 def make_class(name: str, methods: int) -> type[unittest.TestCase]:
     body: dict[str, Any] = {f"test_{index}": (lambda self: None) for index in range(methods)}
@@ -33,6 +58,11 @@ def make_suite(sizes: Sequence[int], repeat: Sequence[int] = ()) -> unittest.Tes
     suites = [loader.loadTestsFromTestCase(made) for made in classes]
     suites += [loader.loadTestsFromTestCase(classes[index]) for index in repeat]
     return unittest.TestSuite(unittest.TestSuite([suite]) for suite in suites)
+
+
+def verified(suite: unittest.TestSuite, total: int, split_from: int = 0) -> list[str]:
+    with mock.patch.object(unittest.TestLoader, "discover", lambda self, *a, **k: suite):
+        return shard_tests.verify(shard_tests.case_ids([suite]), total, {}, split_from)
 
 
 def quietly(argv: list[str]) -> tuple[int, str]:
@@ -57,7 +87,7 @@ class PlanTest(unittest.TestCase):
     def test_every_test_runs_exactly_once_for_any_shard_count(self) -> None:
         suite = make_suite([1, 2, 3, 5, 8, 13, 1, 1, 4], repeat=(2, 5))
         for total in range(1, 12):
-            self.assertEqual(shard_tests.verify(suite, total, {}, 0), [], total)
+            self.assertEqual(verified(suite, total), [], total)
 
     def test_a_class_found_twice_runs_twice_as_without_shards(self) -> None:
         for split_from in (0, 2):
@@ -109,7 +139,7 @@ class PlanTest(unittest.TestCase):
                     ran = Counter(case.id() for shard in shard_tests.plan(suite, total, {}, split_from)
                                   for part in shard for case in shard_tests.suite_cases(part))
                     self.assertEqual(ran, Counter(case.id() for case in shard_tests.suite_cases(suite)))
-                    self.assertEqual(shard_tests.verify(suite, total, {}, split_from), [])
+                    self.assertEqual(verified(suite, total, split_from), [])
 
     def test_no_class_is_split_by_default(self) -> None:
         suite = make_suite([120, 60, 3])
@@ -336,7 +366,7 @@ class RunShardTest(unittest.TestCase):
         suite = make_suite([1])
         with mock.patch.object(unittest.TestLoader, "discover", lambda self, *a, **k: suite):
             before = unittest.TestLoader.discover
-            with self.library(lambda arguments: None):
+            with self.library(lambda arguments: None), contextlib.redirect_stderr(io.StringIO()):
                 shard_tests.run_shard(1, 1, [], {}, 0, None)
             self.assertIs(unittest.TestLoader.discover, before)
 
@@ -351,11 +381,42 @@ class RunShardTest(unittest.TestCase):
                 shard_tests.run_shard(1, 1, [], {}, 0, None)
             self.assertIs(unittest.TestLoader.discover, before)
 
+    def test_a_discovery_after_the_runs_own_is_left_alone(self) -> None:
+        suite = make_suite([3, 2, 4, 1])
+        seen: list[int] = []
+
+        def fake_main(arguments: list[str]) -> None:
+            seen.extend(unittest.TestLoader().discover("tests").countTestCases() for _ in range(2))
+
+        with self.library(fake_main), mock.patch.object(unittest.TestLoader, "discover", lambda self, *a, **k: suite), \
+                contextlib.redirect_stderr(io.StringIO()):
+            shard_tests.run_shard(1, 3, [], {}, 0, None)
+        self.assertLess(seen[0], 10)
+        self.assertEqual(seen[1], 10)
+
     def test_the_exit_code_follows_the_run(self) -> None:
         for stop, code in [(SystemExit(0), 0), (SystemExit(3), 3), (SystemExit(None), 0), (SystemExit("message"), 1), (None, 0)]:
             with self.subTest(stop=repr(stop)):
                 self.assertEqual(self.run_with(stop)[0], code)
         self.assertIn("message\n", self.run_with(SystemExit("message"))[3])
+
+    def test_a_failed_run_never_exits_as_a_passed_one(self) -> None:
+        for given, code in [(255, 255), (256, 255), (512, 255), (100_000, 255), (-1, 1), (-256, 1), (True, 1), ("", 1), (("a", "b"), 1)]:
+            with self.subTest(given=given):
+                status = self.run_with(SystemExit(given))[0]
+                self.assertEqual(status, code)
+                done = subprocess.run([sys.executable, "-c", f"import sys; sys.exit({status})"], check=False)
+                self.assertEqual(done.returncode, code)
+
+    def test_a_run_that_never_looked_for_tests_fails(self) -> None:
+        def leaves(arguments: list[str]) -> None:
+            raise SystemExit(0)
+
+        for main in (leaves, lambda arguments: None):
+            printed = io.StringIO()
+            with self.library(main), contextlib.redirect_stderr(printed):
+                self.assertEqual(shard_tests.run_shard(1, 3, ["--help"], {}, 0, None), 1)
+            self.assertEqual(printed.getvalue(), "shard 1 of 3 ended before it chose any tests\n")
 
     def test_a_shard_with_no_tests_fails_and_says_what_to_do(self) -> None:
         folder = temporary(self)
@@ -394,6 +455,36 @@ class CommandTest(unittest.TestCase):
         covered = self.fleet("covered", str(app / "ids"), "--total", "2")
         self.assertEqual((covered.returncode, covered.stdout),
                          (0, "every shard found the same tests and every test was chosen by exactly one shard\n"))
+
+    def make_nested_app(self) -> Path:
+        app = make_app(self, ())
+        write(app, "tests/more/__init__.py", LOAD_TESTS)
+        for index in range(4):
+            write(app, f"tests/more/test_case{index}.py", ONE_TEST.format(f"Case{index}"))
+        return app
+
+    def test_a_package_that_discovers_its_own_tests_is_sharded_once(self) -> None:
+        app = self.make_nested_app()
+        selected: Counter[str] = Counter()
+        for index in (1, 2):
+            done = self.fleet("run", str(index), "2", "--root", str(app), "--ids-dir", "ids", "--", "-t", ".", "-s", "tests")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stderr.count("Shard "), 1)
+            self.assertIn(f"Shard {index} of 2: 2 of 4 tests\n", done.stderr)
+            selected.update(json.loads((app / "ids" / f"shard-{index}.json").read_text(encoding="utf-8"))["selected"])
+        self.assertEqual(selected, Counter(f"tests.more.test_case{index}.Case{index}.test_one" for index in range(4)))
+        self.assertEqual(shard_tests.covered(app / "ids", 2), [])
+        done = self.fleet("check", "1", "2", "4", "--root", str(app))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_check_makes_the_selection_a_run_makes(self) -> None:
+        app = self.make_nested_app()
+        argv = ["shard-tests", "check", "1", "2", "--root", str(app)]
+        done = subprocess.run([sys.executable, "-s", "-c", SHARDED_AT_EVERY_DEPTH.format(argv=argv)], cwd=cli.ROOT, text=True,
+                              capture_output=True, check=False)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("1 shards: every test runs exactly once\n2 shards: FAILED\n", done.stdout)
+        self.assertRegex(done.stdout, r"tests\.more\.test_case\d\.Case\d\.test_one: discovered 1 time\(s\), run 0 time\(s\) across 2 shards")
 
     def test_a_failing_test_fails_its_shard(self) -> None:
         app = make_app(self)

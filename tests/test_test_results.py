@@ -13,6 +13,8 @@ from consumers import temporary
 
 from fleet_tools import cli, test_results
 
+AWKWARD = """<a href="x">\t'b' & ]]> &amp; <!-- é \U0001f600\nthe next line"""
+
 
 class Samples:
     class Outcomes(unittest.TestCase):
@@ -62,6 +64,10 @@ class Samples:
                     if number == 1:
                         self.skipTest("not here")
 
+    class Awkward(unittest.TestCase):
+        def test_skip(self) -> None:
+            self.skipTest(AWKWARD)
+
     class NoSetUp(unittest.TestCase):
         @classmethod
         def setUpClass(cls) -> None:
@@ -106,6 +112,16 @@ class JUnitTest(unittest.TestCase):
 
     def test_text_an_xml_file_cant_hold_doesnt_break_the_file(self) -> None:
         self.assertIn("ValueError: an error ?[31min red?[0m", self.junit(Samples.Outcomes).findtext("testcase/error") or "")
+        allowed = "\t\n\r ~\x7f\x85\xa0\ud7ff\ue000\ufffd\U00010000\U0010ffff"
+        refused = "\x00\x08\x0b\x0c\x0e\x1b\x1f\ud800\udfff\ufffe\uffff"
+        self.assertEqual(test_results.xml_text(allowed + refused), allowed + "?" * len(refused))
+        ET.fromstring(f"<a>{test_results.xml_text(allowed + refused)}</a>".encode())
+
+    def test_markup_and_line_ends_read_back_as_they_were(self) -> None:
+        suite = self.junit(Samples.Awkward, JUNIT_SUITE=AWKWARD)
+        self.assertEqual(suite.attrib["name"], AWKWARD)
+        (skipped,) = suite.iter("skipped")
+        self.assertEqual((skipped.text, skipped.attrib["message"]), (AWKWARD, AWKWARD.splitlines()[0]))
 
     def test_a_test_is_one_case_whatever_its_parts_did(self) -> None:
         suite = self.junit(Samples.Parts)

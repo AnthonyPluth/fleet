@@ -8,6 +8,7 @@ import unittest
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,6 @@ from fleet_tools import config
 
 HELP = ("split an app's unittest suite over CI's runners by class, on measured seconds: run one shard through unittest-parallel, "
         "prove that the shards that ran chose every test exactly once, and write the weights file from a run's timings")
-LIBRARY = "unittest_parallel"
 SECONDS_PER_UNKNOWN_TEST = 0.5
 SECONDS_PER_TEST_OVERHEAD = 0.05
 SECONDS_PER_CLASS_OVERHEAD = 0.1
@@ -23,6 +23,7 @@ FEWEST_JOBS = 4
 MOST_JOBS = 16
 CHECKED_TOTALS = range(1, 13)
 PROBLEMS_SHOWN = 20
+WORST_STATUS = 255
 START_DIRECTORY = "tests"
 
 Discover = Callable[..., unittest.TestSuite]
@@ -119,21 +120,6 @@ def deal(suite: unittest.TestSuite, total: int, weights: dict[str, float], split
 
 def plan(suite: unittest.TestSuite, total: int, weights: dict[str, float], split_from: int) -> list[list[unittest.TestSuite]]:
     return [[part.suite for part in shard] for shard in deal(suite, total, weights, split_from)]
-
-
-def empty(index: int, total: int) -> str:
-    return f"shard {index} of {total} has no tests: lower the number of shards"
-
-
-def verify(suite: unittest.TestSuite, total: int, weights: dict[str, float], split_from: int) -> list[str]:
-    everything = case_ids([suite])
-    shards = [case_ids(shard) for shard in plan(suite, total, weights, split_from)]
-    problems = [empty(index, total) for index, ids in enumerate(shards, 1) if not ids]
-    union: Counter[str] = Counter()
-    for ids in shards:
-        union.update(ids)
-    return problems + [f"{name}: discovered {everything[name]} time(s), run {union[name]} time(s) across {total} shards"
-                       for name in sorted(everything | union) if everything[name] != union[name]]
 
 
 def describe(suite: unittest.TestSuite, total: int, weights: dict[str, float], split_from: int) -> list[str]:
@@ -238,6 +224,7 @@ def choosing(choose: Callable[[unittest.TestSuite], unittest.TestSuite]) -> Iter
     original: Discover = unittest.TestLoader.discover
 
     def discover(self: unittest.TestLoader, *args: Any, **kwargs: Any) -> unittest.TestSuite:
+        unittest.TestLoader.discover = original  # type: ignore[method-assign]
         return choose(original(self, *args, **kwargs))
 
     unittest.TestLoader.discover = discover  # type: ignore[method-assign]
@@ -247,22 +234,40 @@ def choosing(choose: Callable[[unittest.TestSuite], unittest.TestSuite]) -> Iter
         unittest.TestLoader.discover = original  # type: ignore[method-assign]
 
 
+def select(suite: unittest.TestSuite, index: int, total: int, weights: dict[str, float], split_from: int) -> unittest.TestSuite:
+    if not suite.countTestCases():
+        raise NoTests(f"no tests found, so none to split over {total} shards")
+    selected = unittest.TestSuite(plan(suite, total, weights, split_from)[index - 1])
+    if not selected.countTestCases():
+        raise NoTests(f"shard {index} of {total} has no tests: lower the number of shards")
+    return selected
+
+
+def exit_status(code: object) -> int:
+    if code is None:
+        return 0
+    if not isinstance(code, int):
+        print(code, file=sys.stderr)
+        return 1
+    return min(code, WORST_STATUS) if code >= 0 else 1
+
+
 def run_shard(index: int, total: int, arguments: list[str], weights: dict[str, float], split_from: int, ids_dir: Path | None) -> int:
+    chosen: list[unittest.TestSuite] = []
+
     def choose(suite: unittest.TestSuite) -> unittest.TestSuite:
-        if not suite.countTestCases():
-            raise NoTests(f"no tests found, so none to split over {total} shards")
-        selected = unittest.TestSuite(plan(suite, total, weights, split_from)[index - 1])
-        if not selected.countTestCases():
-            raise NoTests(empty(index, total))
+        selected = select(suite, index, total, weights, split_from)
+        chosen.append(selected)
         print(f"Shard {index} of {total}: {selected.countTestCases()} of {suite.countTestCases()} tests", file=sys.stderr)
         if ids_dir is not None:
             write_shard_ids(ids_dir, index, total, sorted(case_ids([suite]).elements()), sorted(case_ids([selected]).elements()))
         return selected
 
     try:
-        parallel = importlib.import_module(f"{LIBRARY}.main")
+        parallel = importlib.import_module("unittest_parallel.main")
     except ModuleNotFoundError as error:
         raise config.ConfigError(f"{sys.executable} has no {error.name}: run this with the app's own Python") from None
+    status = 0
     with choosing(choose):
         try:
             parallel.main(arguments)
@@ -270,15 +275,34 @@ def run_shard(index: int, total: int, arguments: list[str], weights: dict[str, f
             print(error, file=sys.stderr)
             return 1
         except SystemExit as stop:
-            if isinstance(stop.code, str):
-                print(stop.code, file=sys.stderr)
-            return stop.code if isinstance(stop.code, int) else int(bool(stop.code))
-    return 0
+            status = exit_status(stop.code)
+    if status == 0 and not chosen:
+        print(f"shard {index} of {total} ended before it chose any tests", file=sys.stderr)
+        return 1
+    return status
+
+
+def find_tests(loader: unittest.TestLoader) -> unittest.TestSuite:
+    return loader.discover(START_DIRECTORY, top_level_dir=".")
+
+
+def verify(everything: Counter[str], total: int, weights: dict[str, float], split_from: int) -> list[str]:
+    problems = []
+    union: Counter[str] = Counter()
+    for index in range(1, total + 1):
+        choose = partial(select, index=index, total=total, weights=weights, split_from=split_from)
+        try:
+            with choosing(choose):
+                union.update(case_ids([find_tests(unittest.TestLoader())]))
+        except NoTests as error:
+            problems.append(str(error))
+    return problems + [f"{name}: discovered {everything[name]} time(s), run {union[name]} time(s) across {total} shards"
+                       for name in sorted(everything | union) if everything[name] != union[name]]
 
 
 def check_shards(totals: Sequence[int], weights: dict[str, float], split_from: int) -> int:
     loader = unittest.TestLoader()
-    suite = loader.discover(START_DIRECTORY, top_level_dir=".")
+    suite = find_tests(loader)
     if loader.errors:
         for problem in loader.errors:
             print(problem, file=sys.stderr)
@@ -288,9 +312,10 @@ def check_shards(totals: Sequence[int], weights: dict[str, float], split_from: i
     if not suite.countTestCases():
         print(f"fleet shard-tests: no tests found in {START_DIRECTORY}/", file=sys.stderr)
         return 1
+    everything = case_ids([suite])
     failed = False
     for total in totals:
-        problems = verify(suite, total, weights, split_from)
+        problems = verify(everything, total, weights, split_from)
         show(f"{total} shards: every test runs exactly once", f"{total} shards: FAILED", problems)
         failed = failed or bool(problems)
     print("\n".join(describe(suite, max(totals), weights, split_from)))
@@ -396,7 +421,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     chosen.add_argument("directory", type=Path, metavar="DIR", help="where the shard-N.json files are, at any depth")
     chosen.add_argument("--total", type=whole(1), required=True, metavar="N", help="how many shards ran")
     chosen.set_defaults(action_run=covered_command)
-    check = commands.add_parser("check", help="find the tests in tests/, run none, and prove that each count of shards runs each exactly once")
+    check = commands.add_parser("check", help="find the tests in tests/ as each shard's run would, run none, and prove that each count of shards chooses each exactly once")
     check.add_argument("totals", type=whole(1), nargs="*", metavar="TOTALS", help="the counts to prove (default: 1 to 12)")
     plan_options(check)
     check.set_defaults(action_run=check_command)
