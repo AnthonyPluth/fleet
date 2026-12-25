@@ -433,10 +433,17 @@ def check(root: Path) -> list[str]:
             errors.extend(check_review_environment(name, source))
     for path in sorted((root / ACTIONS).glob("*/action.y*ml")):
         name = path.relative_to(root).as_posix()
+        source = path.read_text(encoding="utf-8")
+        where = {}
         try:
-            errors.extend(check_own_actions(name, parse(path.read_text(encoding="utf-8"))))
+            action = parse(source, where)
         except Unreadable as error:
             errors.append(unreadable(name, error))
+            continue
+        errors.extend(check_stamps(name, where))
+        errors.extend(check_fleet_checkouts(name, action))
+        errors.extend(check_fleet_ref_reads(name, source))
+        errors.extend(check_own_actions(name, action))
     self_test = directory / SELF_TEST
     if not self_test.is_file():
         errors.append(f"{(WORKFLOWS / SELF_TEST).as_posix()}: missing")
@@ -467,14 +474,23 @@ def check_event_names(root: Path) -> list[str]:
     return errors
 
 
-def check_fleet_checkouts(name: str, workflow: Node) -> list[str]:
+def step_lists(tree: Node) -> list[tuple[str, list[Node]]]:
+    if not isinstance(tree, dict):
+        return []
+    jobs = tree.get("jobs")
+    holders = [(f"job {job_name}", job) for job_name, job in jobs.items()] if isinstance(jobs, dict) else []
+    holders.append(("the action", tree.get("runs", "")))
+    found: list[tuple[str, list[Node]]] = []
+    for place, holder in holders:
+        steps = holder.get("steps") if isinstance(holder, dict) else None
+        if isinstance(steps, list):
+            found.append((place, steps))
+    return found
+
+
+def check_fleet_checkouts(name: str, tree: Node) -> list[str]:
     errors: list[str] = []
-    jobs = workflow.get("jobs") if isinstance(workflow, dict) else None
-    if not isinstance(jobs, dict):
-        return errors
-    for job_name, job in jobs.items():
-        steps = job.get("steps") if isinstance(job, dict) else None
-        steps = steps if isinstance(steps, list) else []
+    for place, steps in step_lists(tree):
         for index, step in enumerate(steps):
             if not isinstance(step, dict) or not str(step.get("uses", "")).startswith("actions/checkout@"):
                 continue
@@ -483,11 +499,11 @@ def check_fleet_checkouts(name: str, workflow: Node) -> list[str]:
                 continue
             ref = inputs.get("ref")
             if not isinstance(ref, str) or re.sub(r"\s+", "", ref) != FLEET_CHECKOUT_REF:
-                errors.append(f"{name}: job {job_name} checks out {FLEET_REPOSITORY} at {ref!r}, not "
+                errors.append(f"{name}: {place} checks out {FLEET_REPOSITORY} at {ref!r}, not "
                               "`${{ inputs.fleet-ref || job.workflow_sha }}`: fleet's own files come from the workflow's "
                               "own commit only (or the self-test's fleet-ref)")
             if not any(is_guard(earlier) for earlier in steps[:index]):
-                errors.append(f"{name}: job {job_name} checks out {FLEET_REPOSITORY} with no `{GUARD_NAME}` step before "
+                errors.append(f"{name}: {place} checks out {FLEET_REPOSITORY} with no `{GUARD_NAME}` step before "
                               "it in the job (copy it from .github/workflows/checks.yml): without it, a runner that "
                               "reports no job.workflow_sha would check out fleet's default branch")
     return errors
@@ -495,13 +511,8 @@ def check_fleet_checkouts(name: str, workflow: Node) -> list[str]:
 
 def check_own_actions(name: str, tree: Node) -> list[str]:
     errors: list[str] = []
-    jobs = tree.get("jobs") if isinstance(tree, dict) else None
-    places = {f"job {job_name}": job for job_name, job in jobs.items()} if isinstance(jobs, dict) else {}
-    if isinstance(tree, dict) and "runs" in tree:
-        places["the action"] = tree["runs"]
-    for place, holder in places.items():
-        steps = holder.get("steps") if isinstance(holder, dict) else None
-        for step in steps if isinstance(steps, list) else []:
+    for place, steps in step_lists(tree):
+        for step in steps:
             uses = step.get("uses") if isinstance(step, dict) else None
             if not isinstance(uses, str):
                 continue

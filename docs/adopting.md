@@ -969,7 +969,7 @@ jobs:
       runs-on: ${{ vars.RUNS_ON != '' && github.actor != 'dependabot[bot]' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') && vars.RUNS_ON || '"ubuntu-latest"' }}
 ```
 
-The setup steps are fleet's own actions, [`.github/actions/`](../.github/actions), which the workflow names as `$/.github/actions/<name>`: GitHub reads them from fleet at the commit the caller pins, so an app copies and pins nothing for them. A self-hosted runner needs version 2.336.0 or newer, the first that knows `$/`; GitHub's own runners do.
+The setup steps are fleet's own actions, [`.github/actions/`](../.github/actions), which the workflow names as `$/.github/actions/<name>`: GitHub reads them from fleet at the commit the caller pins, so an app copies and pins nothing for them. A self-hosted runner needs version 2.336.0 or newer, the first that knows `$/` (GitHub's own runners do), so check its version where `runs-on` can name one, as Waypoint's `vars.RUNS_ON` does.
 
 Runway's "Verify flows" passes `make-target: verify` and `poetry-install-args: --only main`, and keeps its own paths.
 
