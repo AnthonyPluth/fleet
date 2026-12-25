@@ -5,7 +5,7 @@ description: Use before a pull request is marked ready for review (the merge gat
 
 # Verify the change and record it
 
-The pull request's description says, one dimension at a time, what was verified, how, and on what evidence, and names what couldn't be verified and why. "Testing" says what was run (`make check`, specific tests); the Verification block says, per behaviour the change touches, whether it was checked. Reviews read it, `fleet checks` parses it, and the monthly report counts the gaps that keep coming back, so the block is a record, not a claim.
+The pull request's description says, one dimension at a time, what was verified, how, and on what evidence, and names what couldn't be verified and why. "Testing" says what was run (the tests the change touches); the Verification block says, per behaviour the change touches, whether it was checked. Reviews read it, `fleet checks` parses it, and the monthly report counts the gaps that keep coming back, so the block is a record, not a claim.
 
 ## When this applies
 

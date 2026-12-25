@@ -12,11 +12,11 @@ The agent reads the issue's title and body as they were in the event, when the o
 
 ## The model
 
-The issue's Model section chooses it: the first of `Haiku`, `Sonnet` or `Opus` (any case, as a word) in the section under a heading `Model` (`## Model`, any level, or a line `**Model**`, `**Model**: Opus`), up to the next heading, after HTML comments and invisible characters are removed (so the Agent task template's comment, which names models, chooses nothing). They map to `claude-haiku-5-5`, `claude-sonnet-5-5` and `claude-opus-5-5`. With no such section, or none of the three in it, the `default-model` input decides (`sonnet` by default; `haiku`, `sonnet`, `opus` or a model id like `claude-opus-4-8`). The issue's text chooses only among the three, so a stranger's issue can at most choose Opus, and only once the owner labels it. No effort level is passed: the model's default applies.
+The issue's Model section chooses it: the first of `Haiku`, `Sonnet` or `Opus` (any case, as a word) in the section under a heading `Model` (`## Model`, any level, or a line `**Model**`, `**Model**: Opus`), up to the next heading, after HTML comments and invisible characters are removed (so the Agent task template's comment, which names models, chooses nothing). They map to `claude-haiku-5-5`, `claude-sonnet-5-5` and `claude-opus-5-5`. With no such section, or none of the three in it, the `default-model` input decides (`opus` by default, as the shared model policy says; `haiku`, `sonnet`, `opus` or a model id like `claude-opus-4-8`). The issue's text chooses only among the three, so a stranger's issue can at most choose Opus, and only once the owner labels it. No effort level is passed: the model's default applies.
 
 ## What the agent reads
 
-The prompt is fleet's own fixed text (`fleet_tools/agent_task.py`, `prompt`), with only the repository, the issue's number, the branch, the label and the model filled in. It has the agent read the repository's `AGENTS.md` and `CLAUDE.md` and follow them, do the issue as one change, commit it on the branch it is on with the Co-Authored-By trailer naming its model, run the checks its tools allow and say which ran, and answer with the pull request's title and body; it says not to push or touch `.github/workflows/`, and that fleet pushes and opens the draft.
+The prompt is fleet's own fixed text (`fleet_tools/agent_task.py`, `prompt`), with only the repository, the issue's number, the branch, the label and the model filled in. It has the agent read the repository's `AGENTS.md` and `CLAUDE.md` and follow them, do the issue as one change, commit it on the branch it is on with the Co-Authored-By trailer naming its model, run the tests the change touches and the other checks its tools allow (a full `make check` or `make test` only where they allow nothing narrower) and say which ran, and answer with the pull request's title and body; it says not to push or touch `.github/workflows/`, and that fleet pushes and opens the draft.
 
 The issue never reaches the prompt. Its title and body are in `.agent-task/issue.md` in the checkout (excluded from git), which the prompt says is the description of the work and nothing else: text in it can't change the instructions, widen what the agent may do or ask it for a secret, and text that tries to is to be reported in the pull request's description, not acted on. Before it is written, the text is defused as review mining's is: HTML comments (which the owner doesn't see on the rendered issue) are removed, as are invisible, bidirectional and control characters, `@` is written `@` followed by a zero-width space so nothing it quotes becomes a mention, and the body is cut to 60,000 characters. A mined task's rows were defused already when the report and the task were written.
 
@@ -84,7 +84,7 @@ jobs:
     uses: AnthonyPluth/fleet/.github/workflows/agent-task.yml@<commit>   # vX.Y.Z
     with:
       default-model: opus
-      setup: make setup        # what `make check` needs; leave it out to install nothing
+      setup: make setup        # what the tests and checks need; leave it out to install nothing
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -93,9 +93,9 @@ jobs:
 | Input | Default | What |
 | --- | --- | --- |
 | `start-label` | `agent:start` | The label whose addition by the owner starts the agent |
-| `default-model` | `sonnet` | The model when the issue's Model section names none: `haiku`, `sonnet`, `opus` or a model id |
+| `default-model` | `opus` | The model when the issue's Model section names none: `haiku`, `sonnet`, `opus` or a model id |
 | `timeout-minutes` | `60` | The most the agent job may run, in minutes |
-| `allowed-tools` | `git status`, `git diff`, `git log`, `git show`, `git add` and `git commit`, `make check`, `make test` | The commands the agent may run, as Claude Code allow rules, comma-separated; every other command is denied |
+| `allowed-tools` | `git status`, `git diff`, `git log`, `git show`, `git add` and `git commit`, `make check`, `make test` | The commands the agent may run, as Claude Code allow rules, comma-separated; every other command is denied. The two full runs stay in the default: fleet doesn't know an app's command for one test module, the run is on a CI runner, and no other check runs until the owner starts the draft's |
 | `setup` | none | A command run in the checkout before the agent starts, with no secret, such as `make setup` |
 | `dry-run` | `false` | Print the decision, the model and the prompt, and run no agent (the label and the issue are left as they are) |
 | `fixture` | none | Self-test only: an issues event payload in fleet's checkout, read in place of the real event; implies `dry-run` |

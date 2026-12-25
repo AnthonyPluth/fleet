@@ -4,7 +4,7 @@
 
 ## Testing
 
-<!-- What you ran and what passed (`make check`, or the specific tests), and what you did not or could not run. Per-behaviour verification goes in the Verification table below. -->
+<!-- What you ran and what passed (the tests your change touches; CI runs the full suite), and what you did not or could not run. Per-behaviour verification goes in the Verification table below. -->
 
 ## Verification
 

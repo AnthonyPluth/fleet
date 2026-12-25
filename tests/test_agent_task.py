@@ -187,6 +187,13 @@ class Prompt(unittest.TestCase):
                 self.assertNotIn(part, text)
         self.assertNotIn("<!--", text)
 
+    def test_the_prompt_asks_for_the_tests_the_change_touches_first(self) -> None:
+        text = at.prompt(self.plan)
+        for part in ("Run the tests your change touches", "the checks the issue and `AGENTS.md` name", "where your tools allow",
+                     "allow only a full run (`make check`, `make test`)", "this is a CI runner"):
+            with self.subTest(part=part):
+                self.assertIn(part, text)
+
     def test_the_outputs_carry_the_prompt_under_a_delimiter_it_doesn_t_hold(self) -> None:
         text = at.outputs({"decision": "run", "prompt": "line one\nline two"})
         lines = text.splitlines()
@@ -517,7 +524,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(sorted(inputs), ["allowed-tools", "default-model", "dry-run", "fixture", "fleet-ref", "setup",
                                           "start-label", "timeout-minutes"])
         self.assertEqual(mapping(inputs["start-label"])["default"], "agent:start")
-        self.assertEqual(mapping(inputs["default-model"])["default"], "sonnet")
+        self.assertEqual((mapping(inputs["default-model"])["default"], at.DEFAULT_MODEL), ("opus", "opus"))
         self.assertEqual(mapping(inputs["timeout-minutes"]), {**mapping(inputs["timeout-minutes"]), "type": "number", "default": "60"})
         self.assertEqual(sorted(mapping(call["secrets"])), ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"])
         self.assertEqual(self.workflow["permissions"], "{}")

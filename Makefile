@@ -1,5 +1,6 @@
-# The checks to run before you push: `make check` runs ruff, mypy, the tests, fleet's own self-check, actionlint,
-# zizmor and `claude plugin validate`, each once; "fleet CI" (.github/workflows/ci.yml) runs the same. `make setup` first, on a fresh clone.
+# `make check` is what "fleet CI" (.github/workflows/ci.yml) runs on every pull request: ruff, mypy, the tests, fleet's
+# own self-check, actionlint, zizmor and `claude plugin validate`, each once. Before a push, run the test modules the
+# change touches and `make lint self-check workflows plugin`; the full suite is CI's. `make setup` first, on a fresh clone.
 # Python commands go through Poetry, at the tool versions pyproject.toml's dev group pins.
 
 PYTHON ?= poetry run python

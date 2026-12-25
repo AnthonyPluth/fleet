@@ -63,7 +63,8 @@ RULE = (
     "lists the kinds that came back; a row there is closed by a check, not by a new sentence here."
 )
 SHARED_MISTAKES = ("Failure paths", "Access that outlives the person", "Undo and restore", "GitHub Actions", "Layout",
-                   "Verification that doesn't cover the change")
+                   "Verification that doesn't cover the change", "Private data in logs", "Personal data in the repository",
+                   "Time zones", "Tests that share the database")
 REAL_LS_REMOTE = sync_command.ls_remote
 REGENERATE = "regenerate it with `poetry run fleet sync --self` ({})"
 
@@ -138,6 +139,37 @@ class Sections(unittest.TestCase):
         self.assertEqual([item[4:item.index("**", 4)] for item in items], list(SHARED_MISTAKES))
         for item in items:
             self.assertRegex(item, r"^- \*\*[^*]+\*\* \((checked: |partly checked: |human-judged: )")
+
+    def test_a_push_takes_the_tests_it_touches_and_the_full_suite_is_cis(self) -> None:
+        work = next(line for line in SHIPPED["starting-work"].body.splitlines() if line.startswith("- **Verify in proportion.**"))
+        push = next(line for line in SHIPPED["git-and-prs"].body.splitlines() if line.startswith("- Before every push, "))
+        for rule in (work, push):
+            with self.subTest(rule=rule[:30]):
+                self.assertIn("the tests your change touches", rule)
+                self.assertRegex(rule, r"full suite \(`make check`\) (is CI's|to CI)")
+        self.assertIn("`tools/fleet prepush`", push)
+        self.assertIn('that run is what an issue\'s "`make check` passes" means', work)
+        for section in SHIPPED.values():
+            for line in section.body.splitlines():
+                if "make check" in line:
+                    self.assertIn("CI", line, section.name)
+
+    def test_the_shared_data_rules_keep_every_place_the_apps_named(self) -> None:
+        items = {line[4:line.index("**", 4)]: line for line in SHIPPED["mistakes"].body.splitlines() if line.startswith("- **")}
+        for title, phrases in {
+            "Private data in logs": ("error pages", "exception text", "a query string", "one logging helper", "canary values"),
+            "Personal data in the repository": ("comments", "fixtures", "tests", "docs", "issues", "pull request titles or descriptions",
+                                                "review replies", "commit messages"),
+            "Time zones": ("`TZ`", "carries its zone", "never compare a wall-clock time with an instant", "never invent an offset"),
+            "Tests that share the database": ("Where test modules share one database", "`own_database(self)`"),
+        }.items():
+            for phrase in phrases:
+                with self.subTest(item=title, phrase=phrase):
+                    self.assertIn(phrase, items[title])
+
+    def test_the_docs_list_every_shared_item(self) -> None:
+        self.assertIn(f"opens with fleet's rule and shared items ({', '.join(SHARED_MISTAKES)})",
+                      (ROOT / "docs/adopting.md").read_text(encoding="utf-8"))
 
     def test_git_and_prs_says_a_pull_request_for_every_change(self) -> None:
         body = SHIPPED["git-and-prs"].body
@@ -357,6 +389,14 @@ class Fixtures(unittest.TestCase):
         self.assertIn("<!-- fleet:begin mistakes -->\n", text)
         with self.assertRaisesRegex(agents_md.MarkerError, "a malformed fleet marker: `<!-- fleet:begin starting-work -->`"):
             agents_md.blocks(text)
+
+    def test_fleets_own_words_leave_the_full_suite_to_ci(self) -> None:
+        outside = agents_md.outside((ROOT / "AGENTS.md").read_text(encoding="utf-8"), own=True)
+        command = next(line for line in outside.splitlines() if line.startswith("- `make check`: "))
+        for phrase in ('"fleet CI" runs it on every pull request', "don't run it to push", "`make lint self-check workflows plugin`"):
+            self.assertIn(phrase, command)
+        self.assertNotIn("Run it before pushing", outside)
+        self.assertNotIn("shows `make check`'s output", outside)
 
     def test_fleets_own_claude_md_holds_the_policy_and_nothing_else_about_models(self) -> None:
         text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")

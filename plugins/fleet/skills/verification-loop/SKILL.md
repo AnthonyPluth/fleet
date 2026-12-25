@@ -113,10 +113,10 @@ Each cell is one line, and a pipe in it is written `\|`. The table starts at the
 
 ## Open the pull request
 
-One pull request for the gap, opened as a draft, the way `AGENTS.md`'s "Git and PRs" says (`make check` before pushing, and the review it asks for once the draft is open). Its description:
+One pull request for the gap, opened as a draft, the way `AGENTS.md`'s "Git and PRs" says (the tests the change touches before pushing, and the review it asks for once the draft is open). Its description:
 
 - **What**: the gap's four lines in short, what now verifies it, and `Closes #N` for the issue when the finish condition holds (`Refs #N` when the loop stopped);
-- **Testing**: `make check`'s result, and the finish condition's commands with what they printed;
+- **Testing**: the tests you ran and their result, and the finish condition's commands with what they printed;
 - **Verification**: the block, written with the `fleet-verify-change` skill: the gap as a dimension, `verified`, its How naming the guide's new step and its Evidence what that step printed in this session; then a row for each other behaviour the pull request touches (the fake, the flow);
 - **Decision log**: the log.
 

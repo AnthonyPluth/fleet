@@ -24,10 +24,10 @@ A called workflow learns its own commit from `job.workflow_sha`: the commit of t
 
 ```sh
 make setup   # Poetry's environment, the pinned actionlint and the locked Claude Code
-make check   # ruff, mypy, the tests, fleet self-check, actionlint, zizmor and claude plugin validate
+make check   # what "fleet CI" runs: ruff, mypy, the tests, fleet self-check, actionlint, zizmor and claude plugin validate
 ```
 
-Read [AGENTS.md](AGENTS.md) first. Adopting fleet in an app: [docs/adopting.md](docs/adopting.md).
+Read [AGENTS.md](AGENTS.md) first: it says which part of `make check` to run before a push. Adopting fleet in an app: [docs/adopting.md](docs/adopting.md).
 
 ## License
 

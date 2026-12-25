@@ -22,9 +22,9 @@ labels: []
 
 **Acceptance criteria**
 
-<!-- How the result is checked, each one something the pull request can show: a test that fails before the change, `make check`, `make verify` screenshots of named pages for anything on screen, a lint or Semgrep rule with its examples. -->
+<!-- How the result is checked, each one something the pull request can show: a test that fails before the change, `make verify` screenshots of named pages for anything on screen, a lint or Semgrep rule with its examples. The full suite is CI's to run, not the agent's before it pushes. -->
 
-- [ ] `make check` passes
+- [ ] CI passes on the pull request
 
 **Tests**
 

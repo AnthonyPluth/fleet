@@ -151,7 +151,7 @@ def body(task: Task, repo: str, report: int) -> str:
         "## Acceptance criteria",
         "",
         f"- [ ] {criterion}",
-        "- [ ] `make check` passes.",
+        f"- [ ] {rm.CI_CRITERION}",
         "",
         "## Tests",
         "",
