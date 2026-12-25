@@ -46,6 +46,22 @@ Since then the owner changed the review policy for every app: Codex reviews ever
 | `.github/scripts/next-version.sh` | Identical in both | Identical | `fleet next-version`, the same outputs (`version`, `new`, `newest`, `skip`) to `$GITHUB_OUTPUT` | Python is testable and runs where bash differs; `--remote` and `--branch` default to `origin` and `main` |
 | `tools/test_timings.py` | "summed over all workers" wording | "summed over all processes" wording; `dict(phases)`, `int(count)` | Runway's | 25 lines of wording and typing; Runway's is the tidier one |
 
+### Sharded tests (`fleet shard-tests`)
+
+Started from Waypoint's `tools/shard_tests.py`. No app calls it yet; each keeps its own until it adopts it.
+
+| Piece | Waypoint | Runway | Darkroom | fleet takes | Why |
+| --- | --- | --- | --- | --- | --- |
+| The split | `tools/shard_tests.py`: whole classes, on measured seconds (`tools/test_weights.json`) | `tests/shard.py`: whole modules, on file size | One runner per database | Waypoint's, with the weights file an argument (`--weights`), and `--split-from N` to deal a large class test by test, off by default | Measured seconds balance better than file sizes; Runway and Waypoint never split a class, and Darkroom's own plan (Darkroom#855) splits those of 50 tests or more |
+| Proof that every test runs once | From the tests each shard found and chose; how many shards there were is read from their files | A unit test of the module list | None needed | Waypoint's, with the number of shards that ran as an argument (`--total`) | Files that agree on 3 shards prove nothing when 4 ran |
+| A shard with no tests | Runs nothing and passes; only `check` fails | Names no module, so that shard runs every test | None | `run` fails and says to lower the number of shards | An idle runner reads as a tested one |
+| A test module that can't be imported | `check` passes without its tests | Not looked at | None | `check` fails and prints the error | It would prove a split of the tests that are left |
+| Where the shard's ids go | `SHARD_IDS_DIR` | None | None | `--ids-dir` | A variable reaches the tests as well |
+| Test processes | `tools/test_jobs.sh`: the CPUs, 4 to 16 | The same script | 4 | `fleet shard-tests jobs`, the same numbers | One copy |
+| `JUnitResult` | `tests/junit_result.py`; the suite is named `waypoint` | The same; the suite is named `runway` | None | `fleet_tools.test_results.JUnitResult`, the name from `JUNIT_SUITE`. One case per test, a failing `subTest` included, and characters XML can't hold become `?` | Both apps' left a test that failed only in a `subTest` out of the report, and one escape character made a file no parser reads |
+| `TimingResult` | `tests/timing_result.py`; prints no failures | The same, and prints them | None | `fleet_tools.test_results.TimingResult`: Runway's, with `PHASES` and `ENDED` read from `tests.shared` only where it has them | A timing run that fails should say what failed; Darkroom's `tests/shared.py` has neither |
+| Their base class | unittest-parallel's | The same | None | `unittest.TextTestResult` | `fleet_tools` imports only the standard library |
+
 ## Merge gate
 
 | Piece | Waypoint | Runway | fleet takes | Why |
