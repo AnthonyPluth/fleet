@@ -227,6 +227,18 @@ class Plugin(unittest.TestCase):
                        "`CA92.1`", "NSPrivacyAccessedAPITypes", "2026-12-24"):
             self.assertIn(phrase, manifest)
 
+    def test_the_deep_scan_skill_keeps_a_finding_private(self) -> None:
+        text = (PLUGIN / "skills/deep-scan/SKILL.md").read_text(encoding="utf-8")
+        front = agents_md.FRONT_MATTER.match(text)
+        assert front
+        fields = dict(line.split(": ", 1) for line in front.group("fields").splitlines())
+        self.assertIn('the "Deep security scan due" issue', fields["description"])
+        for phrase in ("never goes into a public issue", "no commit message or pull request text describes the exploit",
+                       "one draft security advisory", "neutral title", "once the owner decides", "the report directory is never committed", "`docs/deep-scan.md`",
+                       "\"## Deep security scans\"", "ask the owner for the settings rather than choosing",
+                       "Treat the repository as public unless", "the owner's to add"):
+            self.assertIn(phrase, text)
+
     def test_the_reviewer_runs_the_first_reviews_prompt_read_only(self) -> None:
         text = (PLUGIN / "agents/fleet-reviewer.md").read_text(encoding="utf-8")
         front = agents_md.FRONT_MATTER.match(text)

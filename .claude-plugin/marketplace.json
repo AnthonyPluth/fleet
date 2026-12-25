@@ -10,7 +10,7 @@
     {
       "name": "fleet",
       "source": "./plugins/fleet",
-      "description": "Shared agent skills (fix-with-checks, design-signoff, agent-task, review-guidance, verify-change, verification-guide, verification-loop, pr-watch, agent-instructions, ios-appstore-preflight), the fleet-reviewer and fleet-dev agents and the session-start hook."
+      "description": "Shared agent skills (fix-with-checks, design-signoff, agent-task, review-guidance, verify-change, verification-guide, verification-loop, pr-watch, agent-instructions, ios-appstore-preflight, deep-scan), the fleet-reviewer and fleet-dev agents and the session-start hook."
     }
   ]
 }
