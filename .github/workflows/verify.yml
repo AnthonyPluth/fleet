@@ -9,10 +9,10 @@ name: Verify
 # change that can reach a flow runs it; a pull request without one has no run, which the merge gate treats as nothing to
 # wait for) and the concurrency group, and names its job for the status the merge gate lists ("Control smoke",
 # "Verify flows"). This sets up what the target needs: Python with Poetry's virtualenv (cached by poetry.lock), Node
-# with the app's packages (cached by package-lock.json), Chromium for the locked Playwright, and libfaketime, which
-# freezes the demo server's clock so the screenshots only change when the UI or its data does, with any other Debian
-# packages the target needs (apt-packages: Darkroom's demo seed reads photos with exiftool and libheif). Each piece has
-# an input, so the self-test runs it on a fixture tree with no browser.
+# with the app's packages and Chromium for the locked Playwright (both cached by package-lock.json), and libfaketime,
+# which freezes the demo server's clock so the screenshots only change when the UI or its data does, with any other
+# Debian packages the target needs (apt-packages: Darkroom's demo seed reads photos with exiftool and libheif). Each
+# piece has an input, so the self-test runs it on a fixture tree with no browser.
 on:
   workflow_call:
     inputs:
@@ -65,7 +65,7 @@ on:
         type: string
         default: chromium
       fleet-ref:
-        description: The fleet ref (the self-test passes its own commit). Nothing of fleet's runs here; kept for the convention every reusable workflow follows.
+        description: The fleet ref (the self-test passes its own commit). Nothing reads it, since fleet's setup actions come from this workflow's own commit; kept for the convention every reusable workflow follows.
         type: string
         default: ""
 
@@ -88,107 +88,29 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7.1.0
+      # fleet's own setup actions (.github/actions/), read at this workflow's own commit: `$/` needs no checkout of fleet.
+      - name: Set up Python and Poetry
         if: inputs.python-version != ''
-        id: python
+        uses: $/.github/actions/setup-python-poetry
         with:
           python-version: ${{ inputs.python-version }}
-      # Poetry and the virtualenv are cached between runs; a new Python or poetry.lock starts afresh. The runner's pipx
-      # installs into /opt/pipx, outside the cached paths, so it is pointed at the home directory. (Constants only, nothing
-      # from the event: the ignore is for zizmor's check of every write to the environment file.)
-      - name: Keep pipx's tools and the virtualenv where they are cached
-        if: inputs.python-version != ''
-        run: |   # zizmor: ignore[github-env]
-          echo "PIPX_HOME=$HOME/.local/pipx" >> "$GITHUB_ENV"
-          echo "PIPX_BIN_DIR=$HOME/.local/bin" >> "$GITHUB_ENV"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "POETRY_VIRTUALENVS_IN_PROJECT=true" >> "$GITHUB_ENV"
-      - name: Cache Poetry
-        if: inputs.python-version != ''
-        id: poetry-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
-        with:
-          path: |
-            ~/.local/pipx/venvs/poetry
-            ~/.local/bin/poetry
-          key: poetry-${{ inputs.poetry-version }}-${{ runner.os }}-py${{ steps.python.outputs.python-version }}
-      - name: Install Poetry
-        if: inputs.python-version != '' && steps.poetry-cache.outputs.cache-hit != 'true'
-        env:
-          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
-          POETRY_VERSION: ${{ inputs.poetry-version }}
-        run: pipx install --python "$PYTHON_PATH" "poetry==$POETRY_VERSION"
-      - name: Cache the virtualenv
-        if: inputs.python-version != ''
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
-        with:
-          path: ${{ inputs.working-directory }}/.venv
-          key: venv-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-verify-${{ hashFiles(format('{0}/poetry.lock', inputs.working-directory)) }}
-      - name: Install the Python dependencies
-        if: inputs.python-version != ''
-        working-directory: ${{ inputs.working-directory }}
-        env:
-          INSTALL_ARGS: ${{ inputs.poetry-install-args }}
-        run: |
-          read -ra args <<< "$INSTALL_ARGS"
-          poetry install --no-root --no-interaction "${args[@]}"
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce   # v7.2.0
+          poetry-version: ${{ inputs.poetry-version }}
+          directory: ${{ inputs.working-directory }}
+          cache-name: verify
+          install-args: ${{ inputs.poetry-install-args }}
+      - name: Set up Node, the packages and the browser
         if: inputs.node-dir != ''
+        uses: $/.github/actions/setup-node-app
         with:
+          directory: ${{ inputs.node-dir }}
           node-version-file: ${{ inputs.node-version-file }}
-          cache: npm
-          cache-dependency-path: ${{ inputs.node-dir }}/package-lock.json
-      - name: Install the packages
-        if: inputs.node-dir != ''
-        working-directory: ${{ inputs.node-dir }}
-        run: npm ci --no-audit --no-fund
-      # The runner has no browser where the verify runner looks (PLAYWRIGHT_BROWSERS_PATH), so take the one the locked
-      # @playwright/test version is built for.
-      - name: Install the browser
-        if: inputs.node-dir != '' && inputs.browser != ''
-        working-directory: ${{ inputs.node-dir }}
-        env:
-          BROWSER: ${{ inputs.browser }}
-        run: npx playwright install --with-deps "$BROWSER"
-
-      # One apt-get update and install for libfaketime (the frozen clock) and the caller's apt-packages. The list reaches
-      # the script only through the environment and is checked against Debian's package-name form before apt-get sees it,
-      # so it is only ever names: no option, no path, nothing the shell would read, and no trailing "-" (apt-get install
-      # reads "bash-" as remove bash). After the update each name must be exactly a package apt knows (apt-cache pkgnames
-      # lists names by prefix, without virtual packages), because apt-get reads a name it doesn't know that holds "." or
-      # "+" as a regular expression ("python3." would install every package starting "python3"). The list is read whole
-      # before grep looks at it, so no apt-cache is left writing into a closed pipe (a grep that stops at its first
-      # match would SIGPIPE it, and pipefail would fail a real name). A value that isn't a package is printed nowhere.
+          browser: ${{ inputs.browser }}
       - name: Install the system packages
         if: inputs.needs-faketime || inputs.apt-packages != ''
-        env:
-          NEEDS_FAKETIME: ${{ inputs.needs-faketime }}
-          APT_PACKAGES: ${{ inputs.apt-packages }}
-        run: |
-          packages=()
-          extra=()
-          if [ "$NEEDS_FAKETIME" = "true" ]; then
-            packages+=(libfaketime)
-          fi
-          if [ -n "$APT_PACKAGES" ]; then
-            names='^[a-z0-9]([a-z0-9.+-]*[a-z0-9.+])?( [a-z0-9]([a-z0-9.+-]*[a-z0-9.+])?)*$'
-            if ! [[ "$APT_PACKAGES" =~ $names ]]; then
-              echo "::error::apt-packages must be Debian package names separated by single spaces (lower case letters, digits, '.', '+' and '-', each starting with a letter or digit and not ending in '-', which apt-get reads as remove)"
-              exit 1
-            fi
-            read -ra extra <<< "$APT_PACKAGES"
-            packages+=("${extra[@]}")
-          fi
-          sudo apt-get update -q
-          for name in "${extra[@]}"; do
-            known=$(apt-cache pkgnames -- "$name")
-            if ! grep -xF -- "$name" <<< "$known" > /dev/null; then
-              echo "::error::apt-packages names a package apt doesn't know; each name must be exactly a package's, since apt-get reads an unknown name with '.' or '+' as a pattern"
-              exit 1
-            fi
-          done
-          sudo apt-get install -yq "${packages[@]}"
+        uses: $/.github/actions/apt-packages
+        with:
+          packages: ${{ inputs.apt-packages }}
+          faketime: ${{ inputs.needs-faketime }}
 
       # Exits non-zero on a failed step (a selector that matches nothing, a focus that never arrives), a console error or
       # a 5xx, and prints each as a FAIL line naming the flow and the width.

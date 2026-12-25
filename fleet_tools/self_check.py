@@ -13,12 +13,14 @@ HELP = ("check fleet's own conventions: no release stamp anywhere (no VERSION fi
         "agents-md/sections/), fleet's own copies of the plugin's skills and agents (.claude/skills/fleet-*, "
         ".claude/agents/fleet-*) and of the templates (.github/pull_request_template.md, .github/ISSUE_TEMPLATE/) equal to "
         "plugins/fleet/ and templates/github/, none missing and none without a source, fleet's checkouts at "
-        "the workflow's own commit behind their guard step, the self-test's calls, the agent review's environment on its two review jobs only, "
+        "the workflow's own commit behind their guard step, fleet's own actions named `$/.github/actions/<name>` in the "
+        "workflows the apps call and in those actions, the self-test's calls, the agent review's environment on its two review jobs only, "
         "fleet's callers with a write token among the paths its second review always reads, the changelog (CHANGELOG.md frozen at "
         f"{release.FROZEN}, changelog.d/released/ at {release.FOLDED}, every fragment, changelog.d/<name>.md, parsing), "
         "and no doc or workflow naming an event Actions doesn't have")
 
 WORKFLOWS = Path(".github/workflows")
+ACTIONS = Path(".github/actions")
 SELF_TEST = "self-test.yml"
 SELF_TEST_REF = "${{github.sha}}"
 FLEET_REPOSITORY = "AnthonyPluth/fleet"
@@ -426,8 +428,15 @@ def check(root: Path) -> list[str]:
             continue
         errors.extend(check_fleet_checkouts(name, workflow))
         errors.extend(check_fleet_ref_reads(name, source))
+        errors.extend(check_own_actions(name, workflow))
         if path.name == REVIEW_WORKFLOW:
             errors.extend(check_review_environment(name, source))
+    for path in sorted((root / ACTIONS).glob("*/action.y*ml")):
+        name = path.relative_to(root).as_posix()
+        try:
+            errors.extend(check_own_actions(name, parse(path.read_text(encoding="utf-8"))))
+        except Unreadable as error:
+            errors.append(unreadable(name, error))
     self_test = directory / SELF_TEST
     if not self_test.is_file():
         errors.append(f"{(WORKFLOWS / SELF_TEST).as_posix()}: missing")
@@ -481,6 +490,29 @@ def check_fleet_checkouts(name: str, workflow: Node) -> list[str]:
                 errors.append(f"{name}: job {job_name} checks out {FLEET_REPOSITORY} with no `{GUARD_NAME}` step before "
                               "it in the job (copy it from .github/workflows/checks.yml): without it, a runner that "
                               "reports no job.workflow_sha would check out fleet's default branch")
+    return errors
+
+
+def check_own_actions(name: str, tree: Node) -> list[str]:
+    errors: list[str] = []
+    jobs = tree.get("jobs") if isinstance(tree, dict) else None
+    places = {f"job {job_name}": job for job_name, job in jobs.items()} if isinstance(jobs, dict) else {}
+    if isinstance(tree, dict) and "runs" in tree:
+        places["the action"] = tree["runs"]
+    for place, holder in places.items():
+        steps = holder.get("steps") if isinstance(holder, dict) else None
+        for step in steps if isinstance(steps, list) else []:
+            uses = step.get("uses") if isinstance(step, dict) else None
+            if not isinstance(uses, str):
+                continue
+            if uses.startswith("./"):
+                reason = "a path in the caller's checkout"
+            elif uses.casefold().startswith((f"{FLEET_REPOSITORY}/".casefold(), f"{FLEET_REPOSITORY}@".casefold())):
+                reason = "a fixed version of fleet"
+            else:
+                continue
+            errors.append(f"{name}: {place} uses {uses}, {reason}: name fleet's own action as `$/.github/actions/<name>`, "
+                          "which GitHub reads at the commit of the file it stands in")
     return errors
 
 

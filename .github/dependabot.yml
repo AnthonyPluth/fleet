@@ -17,9 +17,12 @@ updates:
     commit-message:
       prefix: deps
 
-  # Actions used by fleet's own workflows and by the reusable workflows the apps call (.github/workflows/)
+  # Actions used by fleet's own workflows, by the reusable workflows the apps call (.github/workflows/) and by the setup
+  # actions those share (.github/actions/)
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /.github/actions/*
     schedule:
       interval: weekly
       day: monday

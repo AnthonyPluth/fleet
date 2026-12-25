@@ -50,6 +50,7 @@ jobs:
         .github/workflows/sync.yml
         .github/workflows/tidy-releases.yml
         .github/workflows/verify.yml
+        .github/actions/**
         .github/scripts/**
         .github/agent-review/**
         .github/CODEOWNERS

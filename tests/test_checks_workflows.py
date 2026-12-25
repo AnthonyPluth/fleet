@@ -56,6 +56,15 @@ class Workflow(unittest.TestCase):
         text = GOOD.replace("./.github/actions/local", "docker://alpine:3")
         self.assertEqual(wf.check_workflow("x.yml", text), [])
 
+    def test_a_self_repository_reference_needs_no_pin(self) -> None:
+        self.assertEqual(wf.check_workflow("x.yml", GOOD.replace("./.github/actions/local", "$/.github/actions/x")), [])
+        for ref in ("@v1", "@" + "a" * 40 + "   # v1.0.0"):
+            with self.subTest(ref=ref):
+                problems = wf.check_workflow("x.yml", GOOD.replace("./.github/actions/local", "$/.github/actions/x" + ref))
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("x.yml: $/.github/actions/x@", problems[0])
+                self.assertIn("takes no ref", problems[0])
+
     def test_a_list_read_without_paginate_fails(self) -> None:
         self.assertIn("without --paginate", wf.check_workflow("x.yml", GOOD.replace("--paginate ", ""))[0])
 
