@@ -1,0 +1,10 @@
+[project]
+name = "darkroom"
+dependencies = ["example==1.0"]
+
+[tool.fleet]
+skills = ".claude/skills"
+
+[tool.fleet.ci]
+docs-tests = true
+not-docs = ["docs/openapi.json", "docs/feature-map.json", "docs/screenshots/", "docs/design/web/"]
