@@ -281,19 +281,16 @@ class SelfTestTest(unittest.TestCase):
             ".github/actions/setup-ios/**", ".github/actions/setup-node-app/**", ".github/workflows/ios.yml",
             ".github/workflows/self-test-ios.yml", "tests/fixtures/ios/**"])
 
-    def test_it_runs_the_fixture_with_and_without_npm(self) -> None:
+    def test_it_runs_the_fixture_on_one_mac_with_npm(self) -> None:
         calls = parsed(SELF_TEST)["jobs"]
-        self.assertEqual(list(calls), ["fixture", "fixture-npm"])
-        for each in calls.values():
-            self.assertEqual(each["uses"], "./.github/workflows/ios.yml")
-            self.assertEqual(each["permissions"], {"contents": "read"})
-        shared = {"fleet-ref": "${{ github.sha }}", "project": "Fixture", "working-directory": "tests/fixtures/ios"}
-        self.assertEqual(calls["fixture"]["with"], shared)
-        self.assertEqual({key: value for key, value in calls["fixture-npm"]["with"].items() if key != "bundle-files"}, {**shared, "npm": "true"})
+        self.assertEqual(list(calls), ["fixture"])
+        self.assertEqual(calls["fixture"]["uses"], "./.github/workflows/ios.yml")
+        self.assertEqual(calls["fixture"]["permissions"], {"contents": "read"})
+        self.assertEqual({key: value for key, value in calls["fixture"]["with"].items() if key != "bundle-files"}, {
+            "fleet-ref": "${{ github.sha }}", "project": "Fixture", "npm": "true", "working-directory": "tests/fixtures/ios"})
 
-    def test_the_npm_call_checks_a_file_only_its_install_writes(self) -> None:
-        text = SELF_TEST.read_text(encoding="utf-8")
-        self.assertIn("      bundle-files: |\n        public/npm.txt\n", text.split("\n  fixture-npm:\n")[1])
+    def test_it_checks_a_file_only_the_npm_install_writes(self) -> None:
+        self.assertIn("      bundle-files: |\n        public/npm.txt\n", SELF_TEST.read_text(encoding="utf-8"))
         package = json.loads((FIXTURE / "package.json").read_text(encoding="utf-8"))
         self.assertEqual(package["scripts"], {"install": "node -p process.version > Fixture/public/npm.txt"})
         self.assertFalse((FIXTURE / "Fixture" / "public" / "npm.txt").exists())

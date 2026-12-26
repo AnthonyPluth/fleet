@@ -15,22 +15,12 @@ concurrency:
 permissions: {}
 
 jobs:
-  # As Runway calls it, but for the files it lists: XcodeGen, the simulator, one unit test and the two files every app has.
+  # One Mac, because GitHub doesn't always have one free, and a job none picks up in 15 minutes is cancelled and fails the
+  # gate until someone re-runs it. So the one call is the fullest, with npm as Waypoint has it: `npm: true` runs
+  # setup-node-app, an action that setup-ios itself names as `$/`. The fixture's npm install writes public/npm.txt, which
+  # nothing else does, so the bundle holds it only when that action ran in the app's directory.
   fixture:
     name: iOS (fixture)
-    permissions:
-      contents: read
-    uses: ./.github/workflows/ios.yml   # zizmor: ignore[self-repository] fleet self-check requires this form
-    with:
-      fleet-ref: ${{ github.sha }}
-      project: Fixture
-      working-directory: tests/fixtures/ios
-
-  # As Waypoint calls it: `npm: true` runs setup-node-app, an action that setup-ios itself names as `$/`. The fixture's
-  # npm install writes public/npm.txt, which nothing else does, so the bundle holds it only when that action ran in the
-  # app's directory.
-  fixture-npm:
-    name: iOS (fixture, npm)
     permissions:
       contents: read
     uses: ./.github/workflows/ios.yml   # zizmor: ignore[self-repository] fleet self-check requires this form

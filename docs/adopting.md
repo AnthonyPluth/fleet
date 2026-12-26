@@ -1328,7 +1328,9 @@ The runner (GitHub's `xcode-27`), the Xcode (27.2, whose iOS SDK must be 27.x) a
 | `working-directory` | `ios` | The iPhone app's directory, with its `project.yml` |
 | `fleet-ref` | the workflow's own commit | Kept for the convention (fleet's self-test only); nothing reads it |
 
-fleet's own "Self-test iOS" runs it on a fixture app, with and without `npm`, for a pull request that changes the workflow, its actions or the fixture.
+fleet's own "Self-test iOS" runs it on a fixture app, with `npm`, for a pull request that changes the workflow, its actions or the fixture.
+
+GitHub doesn't always have a Mac free: a job that no runner takes in 15 minutes is cancelled with "The job was not acquired by Runner of type hosted even after multiple attempts", which fails the merge gate, as in the apps' own workflows. Nothing ran, so re-run the failed job.
 
 ## Tidy releases
 
