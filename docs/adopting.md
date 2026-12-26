@@ -396,6 +396,7 @@ Each command finds the app's root as the nearest `pyproject.toml` up from the wo
 | `fleet coverage-floor [coverage.json]` | coverage.py's JSON report against `[tool.fleet.coverage]`. | 0, 1, 2 (no floors, or no report) |
 | `fleet next-version [--sha] [--output] [--first-parent] [--fragments]` | The next release version from the commits since the last tag (`feat:` a minor; `!:`, `BREAKING CHANGE:` or a trailing `#major` a major; else a patch; a trailing `#minor` a minor). Appends `newest`, then `version` and `new`, or `skip`, to `$GITHUB_OUTPUT`. Replaces `.github/scripts/next-version.sh`. `--first-parent` and `--fragments` are for fleet's own release ([release.md](release.md#changelog-fragments)): only the first-parent commits count, and a `breaking` changelog fragment added since the last tag makes a major; an app's `docker.yml` passes neither. | 0, 1 a failing `git` or, with `--fragments`, a fragment that doesn't parse |
 | `fleet test-timings DIR [--top N]` | Sums up the per-test timing files a timing test result wrote. | 0 |
+| `fleet shard-tests run\|covered\|check\|weights\|jobs` | An app's `unittest` suite split over CI's runners: runs one shard, proves that the shards that ran chose every test exactly once, writes the weights file ([Sharded tests](#sharded-tests)). | `run`: the run's own (unittest-parallel's: how many tests failed, at most 255), 1 a shard with no tests; `covered` and `check`: 0, 1 a test missed or run twice; `weights`: 0, 1 no timings; each: 2 a bad argument or file, or a Python without unittest-parallel |
 | `fleet ci-changes decide --event NAME --files FILE --base DIR --head DIR --sqlite-shards N --postgres-shards N --web-shards N [--semgrep-rules]`, `fleet ci-changes docs-tests --root DIR` and `fleet ci-changes verdict` | `decide`: the jobs a pull request's changed files can affect, from the base's `[tool.fleet.ci]`; whatever it can't tell runs everything ([What a change runs](#what-a-change-runs)). Appends `jobs`, `web-tests` (`"all"`, or the changed paths under `frontend/src/` as seen from `frontend/`, such as `src/lib/a.ts`) and the shard numbers `sqlite`, `postgres` and `web` to `$GITHUB_OUTPUT`, each as one line of JSON. `docs-tests`: prints the test modules under `tests/` that name `docs` or a `.md` file. `verdict`: reads `NEEDS` (`toJSON(needs)`), prints each job that failed, was cancelled, or had to run and didn't, and appends `ok`. | 0, 1 not `ok`, or no test module that reads documentation, 2 usage, or a setting in the change's `[tool.fleet.ci]` that isn't one |
 | `fleet review-outcomes --repo OWNER/NAME --pr N [--json] [--second]` | What became of each of a pull request's review findings: `open`, `resolved` by a later push, or `dismissed` by the owner with `/fleet dismiss f:<id> <reason>` ([agent-review.md](agent-review.md)). Reads the review comment and the pull request's comments with `gh`. | 0, 1 a failing `gh` |
 | `fleet agent-review [second] detect\|wanted\|previous\|plan\|risky\|report` | The agent reviews' decisions (`second` for the second review's marker, status and rules), run by `agent-review.yml` as `python3 -I .fleet/fleet_tools/agent_review.py` ([agent-review.md](agent-review.md)). | 0, 2 usage |
@@ -425,6 +426,39 @@ commands = [
 ```
 
 `tools/fleet prepush --install-hook` makes it git's `pre-push` hook, written to the common git directory (`git rev-parse --git-path hooks/pre-push`), which every worktree of the checkout shares. The hook runs `tools/fleet prepush` from the worktree's top level (a `fleet` command on the `PATH` where there is no shim), and a failing step stops the push; `git push --no-verify` skips it. It marks the hook with a `# fleet prepush hook:` line, rewrites only a hook that carries it, and refuses to overwrite any other pre-push hook: call `tools/fleet prepush` from that one yourself.
+
+### Sharded tests
+
+`fleet shard-tests` splits a `unittest` suite over runners that each find the tests for themselves. It deals out whole classes, the heaviest first, each to the shard with the least so far, so every runner works out the same split with nothing passed between them. It needs no setting in `[tool.fleet]` and no call from an app that doesn't shard.
+
+```sh
+cd .fleet
+"$APP/.venv/bin/python3" -E -s -m fleet_tools.cli shard-tests run 2 6 --root "$APP" \
+  --weights tools/test_weights.json --ids-dir shard-ids \
+  -- -t . -s tests --level class -j "$(python3 -E -s -m fleet_tools.cli shard-tests jobs)"
+```
+
+| Command | What it does |
+| --- | --- |
+| `run INDEX TOTAL --root DIR [--weights FILE] [--split-from N] [--ids-dir DIR] -- ARGUMENTS` | Runs shard INDEX of TOTAL with [unittest-parallel](https://pypi.org/project/unittest-parallel/) and the arguments after `--`. With `--ids-dir`, writes `shard-INDEX.json` there: the tests this runner found and the ones it chose. A shard left with no tests fails (`shard 5 of 6 has no tests: lower the number of shards`), and so does a run that ends before it has looked for any. |
+| `covered DIR --total N` | Reads those files, at any depth in DIR, and fails unless all N shards wrote one, found the same tests and between them chose each exactly once. Any Python runs it. |
+| `check [TOTALS ...] --root DIR [--weights FILE] [--split-from N]` | The same proof before any run. For each number of shards given (1 to 12 by default) it finds the tests in `tests/` once per shard, through the selection `run` makes, and runs none; then it prints the size of each shard for the largest number. Fails when a test module can't be imported, since its tests are then unknown. |
+| `weights TIMINGS_DIR --to FILE` | Writes the weights file, each class's seconds, from the files `TimingResult` wrote (below). With no timings there, it fails and leaves FILE as it was. |
+| `jobs` | Prints how many test processes suit the machine: its CPUs, but at least 4 and at most 16. |
+
+- **`run` and `check` import the app's tests, so they need the app's own Python**, the one its dependencies and unittest-parallel are installed in, and a checkout of fleet to run from. `tools/fleet` runs in an environment of its own, which has neither, and there both fail and say so. The other three run on any Python.
+- **`--root` is where everything relative is read from.** The command changes to it and puts it first on `sys.path`, so `--weights`, `--ids-dir`, `JUNIT_DIR`, `TIMINGS_DIR` and unittest-parallel's own paths are relative to the app, not to where the command was started.
+- **Weights are optional.** Without `--weights`, or for a class the file lacks, a class counts by its number of tests. A file that isn't there is only mentioned; one that can't be read fails the run.
+- **`--split-from N`** deals a class of N tests or more test by test, for a suite whose largest class is longer than a shard should be. The tests of one class that land in a shard run as one suite, so `setUpClass` runs once in each shard that has any. The default, 0, never splits a class.
+
+Two result classes for unittest-parallel's `--result` come with it. Both also print each failure.
+
+| Class | Writes, one file per class it runs |
+| --- | --- |
+| `fleet_tools.test_results.JUnitResult` | JUnit XML in `$JUNIT_DIR`, for Codecov's test analytics, with `$JUNIT_SUITE` as the suite's name (`tests` without it). One case per test: a test with a failing `subTest` is one failure. |
+| `fleet_tools.test_results.TimingResult` | Each test's seconds as JSON in `$TIMINGS_DIR`, for `fleet test-timings` and `fleet shard-tests weights`. An app whose `tests/shared.py` has `PHASES` (seconds by name) and `ENDED` (a list holding one count) gets its database time in there too; without them those parts are empty. |
+
+Without the variable that names its directory, each writes nothing.
 
 ## `[tool.fleet]`
 
