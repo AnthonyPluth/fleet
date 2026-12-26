@@ -827,8 +827,9 @@ jobs:
       dry-run: true
 
   # The image pipeline's build on a fixture image (tests/fixtures/docker/), as a pull request runs it: `fleet next-version`
-  # doesn't run (a pull request is never released), the image is built for this runner and its start check passes only
-  # because smoke-env reaches the container, and nothing is built for ARM, cached, pushed or tagged. The second image's
+  # doesn't run (a pull request is never released), the image is built for this runner, which its Dockerfile allows only
+  # with a commit in COMMIT, its start check passes only because smoke-env reaches the container, and nothing is built
+  # for ARM, cached, pushed or tagged. The second image declares no COMMIT, as Runway's and Waypoint's images don't; its
   # check passes only when its command replaces the fixture's failing entrypoint, each line as one argument, in a
   # container with no capabilities, no new privileges, the fixture's seccomp profile (which refuses mkdir) and the
   # /dev/shm size given; the Compose check only because compose-env sets the variable the fixture's file requires. The
