@@ -2,14 +2,16 @@ name: Merge gate
 
 # fleet's pull requests go through its own reusable gate (merge-gate.yml), called by local path as
 # agent-review-caller.yml calls the review: docs/adopting.md's caller ("Merge gate") but for that path and the inputs.
-# It runs main's copy with a write token and checks out nothing of the pull request. The workflow_run list and
-# required-workflows are fleet's own pull request workflows; "Second review" is required by the gate's default. A merge
-# here is a release, so Dependabot's pull requests are left for the owner (automerge-dependabot: false). The job grants
-# what the called job asks for, the merge's contents: write included (a called workflow can't be given more than its
-# caller has). agent-review-caller.yml and merge-gate-threads-caller.yml start it with a pull request's number.
+# It runs main's copy with a write token and checks out nothing of the pull request. The workflow_run list is fleet's own
+# pull request workflows, and required-workflows the ones that run on every pull request: "Self-test iOS" runs only for
+# the iOS files, so it counts when it runs and is never waited for when it doesn't. "Second review" is required by the
+# gate's default. A merge here is a release, so Dependabot's pull requests are left for the owner (automerge-dependabot:
+# false). The job grants what the called job asks for, the merge's contents: write included (a called workflow can't be
+# given more than its caller has). agent-review-caller.yml and merge-gate-threads-caller.yml start it with a pull
+# request's number.
 on:  # zizmor: ignore[dangerous-triggers]
   workflow_run:
-    workflows: [fleet CI, Release check, Self-test]
+    workflows: [fleet CI, Release check, Self-test, Self-test iOS]
     types: [completed]
   check_suite:
     types: [completed]

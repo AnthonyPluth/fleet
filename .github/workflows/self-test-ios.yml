@@ -1,0 +1,43 @@
+name: Self-test iOS
+
+# Calls ios.yml on the fixture app (tests/fixtures/ios/) by local path, as self-test.yml calls the other reusable
+# workflows. It is a file of its own because it needs a Mac: with these paths, a pull request that changes nothing of
+# the iOS build never waits for one. The merge gate listens to it and doesn't require it (merge-gate-caller.yml), so a
+# failure here still fails the gate, and a pull request without a run passes.
+on:
+  pull_request:
+    paths: [.github/actions/setup-ios/**, .github/actions/setup-node-app/**, .github/workflows/ios.yml, .github/workflows/self-test-ios.yml, tests/fixtures/ios/**]
+
+concurrency:
+  group: self-test-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  # As Runway calls it, but for the files it lists: XcodeGen, the simulator, one unit test and the two files every app has.
+  fixture:
+    name: iOS (fixture)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ios.yml   # zizmor: ignore[self-repository] fleet self-check requires this form
+    with:
+      fleet-ref: ${{ github.sha }}
+      project: Fixture
+      working-directory: tests/fixtures/ios
+
+  # As Waypoint calls it: `npm: true` runs setup-node-app, an action that setup-ios itself names as `$/`. The fixture's
+  # npm install writes public/npm.txt, which nothing else does, so the bundle holds it only when that action ran in the
+  # app's directory.
+  fixture-npm:
+    name: iOS (fixture, npm)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ios.yml   # zizmor: ignore[self-repository] fleet self-check requires this form
+    with:
+      fleet-ref: ${{ github.sha }}
+      project: Fixture
+      npm: true
+      bundle-files: |
+        public/npm.txt
+      working-directory: tests/fixtures/ios

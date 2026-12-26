@@ -1,10 +1,18 @@
-# actionlint 1.7.12, its newest release, doesn't know two things GitHub documents, and only those two messages are
-# ignored: the job context's workflow_* properties, so it reports the `${{ job.workflow_sha }}` that fleet's checkouts use
-# (the fleet-ref convention in AGENTS.md) as undefined
-# (https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context), and `$/<path>`, an action of
-# the repository and commit the workflow's own file is from, which takes no ref
-# (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepsuses). Delete each
-# line once actionlint knows what it is for.
+# actionlint 1.7.12, its newest release, doesn't know three things GitHub documents. Delete each line once actionlint
+# knows what it is for.
+#   - `xcode-<number>`, GitHub's hosted macOS images for one Xcode (ios.yml's runner;
+#     https://github.com/actions/runner-images/blob/main/README.md). It is no self-hosted runner's label, but this is the
+#     one place actionlint takes a label it doesn't know.
+#   - The job context's workflow_* properties, so it reports the `${{ job.workflow_sha }}` that fleet's checkouts use (the
+#     fleet-ref convention in AGENTS.md) as undefined
+#     (https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context). Only that message is
+#     ignored.
+#   - `$/<path>`, an action of the repository and commit the workflow's own file is from, which takes no ref
+#     (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepsuses). Only that
+#     message is ignored.
+self-hosted-runner:
+  labels:
+    - xcode-*
 paths:
   .github/workflows/**/*.{yml,yaml}:
     ignore:

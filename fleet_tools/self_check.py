@@ -14,7 +14,7 @@ HELP = ("check fleet's own conventions: no release stamp anywhere (no VERSION fi
         ".claude/agents/fleet-*) and of the templates (.github/pull_request_template.md, .github/ISSUE_TEMPLATE/) equal to "
         "plugins/fleet/ and templates/github/, none missing and none without a source, fleet's checkouts at "
         "the workflow's own commit behind their guard step, fleet's own actions named `$/.github/actions/<name>` in the "
-        "workflows the apps call and in those actions, no action checking out fleet, the self-test's calls, the agent review's environment on its two review jobs only, "
+        "workflows the apps call and in those actions, no action checking out fleet, the self-tests' calls, the agent review's environment on its two review jobs only, "
         "fleet's callers with a write token among the paths its second review always reads, the changelog (CHANGELOG.md frozen at "
         f"{release.FROZEN}, changelog.d/released/ at {release.FOLDED}, every fragment, changelog.d/<name>.md, parsing), "
         "and no doc or workflow naming an event Actions doesn't have")
@@ -23,6 +23,7 @@ WORKFLOWS = Path(".github/workflows")
 ACTIONS = Path(".github/actions")
 THE_ACTION = "the action"
 SELF_TEST = "self-test.yml"
+OTHER_SELF_TESTS = re.compile(r"self-test-[a-z-]+\.ya?ml")
 SELF_TEST_REF = "${{github.sha}}"
 FLEET_REPOSITORY = "AnthonyPluth/fleet"
 FLEET_CHECKOUT_REF = "${{inputs.fleet-ref||job.workflow_sha}}"
@@ -450,6 +451,9 @@ def check(root: Path) -> list[str]:
         errors.append(f"{(WORKFLOWS / SELF_TEST).as_posix()}: missing")
     elif SELF_TEST in trees:
         errors.extend(check_self_test(self_test.relative_to(root).as_posix(), trees[SELF_TEST]))
+    for file_name, workflow in trees.items():
+        if OTHER_SELF_TESTS.fullmatch(file_name):
+            errors.extend(check_self_test((WORKFLOWS / file_name).as_posix(), workflow, own_commit_job=None))
     errors.extend(check_event_names(root))
     errors.extend(release.check(root))
     errors.extend(vendor.own_errors(root))
@@ -593,7 +597,7 @@ def check_risky_callers(source: str) -> list[str]:
             for caller in callers if agent_review.listed(caller, patterns) is None]
 
 
-def check_self_test(name: str, workflow: Node) -> list[str]:
+def check_self_test(name: str, workflow: Node, own_commit_job: str | None = OWN_COMMIT_JOB) -> list[str]:
     errors: list[str] = []
     jobs = workflow.get("jobs") if isinstance(workflow, dict) else None
     if not isinstance(jobs, dict):
@@ -605,17 +609,19 @@ def check_self_test(name: str, workflow: Node) -> list[str]:
         if not isinstance(uses, str) or not uses.startswith("./.github/workflows/"):
             continue
         inputs = job.get("with")
-        if job_name == OWN_COMMIT_JOB:
+        if job_name == own_commit_job:
             if isinstance(inputs, dict) and "fleet-ref" in inputs:
-                errors.append(f"{name}: job {OWN_COMMIT_JOB} passes fleet-ref; it is the one call without it, which runs "
+                errors.append(f"{name}: job {own_commit_job} passes fleet-ref; it is the one call without it, which runs "
                               f"{uses} at its own commit (job.workflow_sha)")
             continue
         ref = inputs.get("fleet-ref") if isinstance(inputs, dict) else None
         if not isinstance(ref, str) or re.sub(r"\s+", "", ref) != SELF_TEST_REF:
             errors.append(f"{name}: job {job_name} calls {uses} without `fleet-ref: ${{{{ github.sha }}}}`")
-    own = jobs.get(OWN_COMMIT_JOB)
+    if own_commit_job is None:
+        return errors
+    own = jobs.get(own_commit_job)
     if not isinstance(own, dict) or not str(own.get("uses", "")).startswith("./.github/workflows/"):
-        errors.append(f"{name}: no job {OWN_COMMIT_JOB} calling a reusable workflow without fleet-ref, so nothing runs one "
+        errors.append(f"{name}: no job {own_commit_job} calling a reusable workflow without fleet-ref, so nothing runs one "
                       "at its own commit (job.workflow_sha)")
     return errors
 
