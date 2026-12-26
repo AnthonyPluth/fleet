@@ -1276,7 +1276,7 @@ Darkroom still publishes with its own `docker.yml`, and [Darkroom#785](https://g
 
 ## iPhone app: build and tests
 
-`.github/workflows/ios.yml` (`workflow_call`) builds an app's iPhone shell and runs its unit tests on a simulator, for Runway and Waypoint: XcodeGen writes the Xcode project from `ios/project.yml`, `xcodebuild test` builds the app and runs its scheme's tests, unsigned, on the newest iOS's newest plain numbered iPhone, and the built app must then hold `public/index.html`, `capacitor.config.json` (Capacitor exits the app at launch without them) and each of `bundle-files`. `contents: read` only, no secrets. The caller keeps the workflow name "iOS" (what the merge gate lists), the triggers with their path filters and the concurrency group.
+`.github/workflows/ios.yml` (`workflow_call`) builds an app's iPhone shell and runs its unit tests on a simulator, for Runway and Waypoint: XcodeGen writes the Xcode project from `ios/project.yml`, `xcodebuild test` builds the app and runs its scheme's tests, unsigned, on the newest iOS's highest-numbered iPhone (an `iPhone 17`, or its Pro where there is no plain one), and the built app must then hold `public/index.html`, `capacitor.config.json` (Capacitor exits the app at launch without them) and each of `bundle-files`. `contents: read` only, no secrets. The caller keeps the workflow name "iOS" (what the merge gate lists), the triggers with their path filters and the concurrency group.
 
 ```yaml
 name: iOS
