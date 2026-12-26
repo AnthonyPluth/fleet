@@ -54,6 +54,10 @@ def check_workflow(name: str, text: str, workflow: bool = True) -> list[str]:
         if target[:1] in ("|", ">"):
             problems.append(f"{name}: a `uses:` written as a block scalar can't be read (write it on one line)")
             continue
+        if target.startswith("$/"):
+            if "@" in target:
+                problems.append(f"{name}: {target} takes no ref: `$/` is this repository at the commit the file is from")
+            continue
         if not PINNED.search(target):
             problems.append(f"{name}: {target} isn't pinned by its commit SHA")
         elif not re.search(r"#\s*v?\d", rest):

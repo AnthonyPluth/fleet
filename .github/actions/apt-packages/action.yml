@@ -1,0 +1,61 @@
+name: Install Debian packages
+description: The Debian packages a job needs, in one apt-get update and install, each checked to be exactly a package's name.
+
+# fleet's reusable workflows name this as `$/.github/actions/apt-packages` (AGENTS.md).
+inputs:
+  packages:
+    description: Debian package names separated by single spaces (`libimage-exiftool-perl libheif1`). Anything that isn't exactly the name of a package apt knows after its update fails the job (an option, a pattern, a virtual package, a trailing `-`). Empty adds none.
+    default: ""
+  faketime:
+    description: Set to `true` to install libfaketime too (a demo server's frozen clock).
+    default: "false"
+  recommends:
+    description: Set to `false` to leave out the packages apt only recommends (--no-install-recommends).
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    # One apt-get update and install for libfaketime (the frozen clock) and the caller's packages. The list reaches
+    # the script only through the environment and is checked against Debian's package-name form before apt-get sees it,
+    # so it is only ever names: no option, no path, nothing the shell would read, and no trailing "-" (apt-get install
+    # reads "bash-" as remove bash). After the update each name must be exactly a package apt knows (apt-cache pkgnames
+    # lists names by prefix, without virtual packages), because apt-get reads a name it doesn't know that holds "." or
+    # "+" as a regular expression ("python3." would install every package starting "python3"). The list is read whole
+    # before grep looks at it, so no apt-cache is left writing into a closed pipe (a grep that stops at its first
+    # match would SIGPIPE it, and pipefail would fail a real name). A value that isn't a package is printed nowhere.
+    - name: Install the system packages
+      if: inputs.faketime == 'true' || inputs.packages != ''
+      shell: bash
+      env:
+        NEEDS_FAKETIME: ${{ inputs.faketime }}
+        APT_PACKAGES: ${{ inputs.packages }}
+        RECOMMENDS: ${{ inputs.recommends }}
+      run: |
+        packages=()
+        extra=()
+        options=()
+        if [ "$NEEDS_FAKETIME" = "true" ]; then
+          packages+=(libfaketime)
+        fi
+        if [ -n "$APT_PACKAGES" ]; then
+          names='^[a-z0-9]([a-z0-9.+-]*[a-z0-9.+])?( [a-z0-9]([a-z0-9.+-]*[a-z0-9.+])?)*$'
+          if ! [[ "$APT_PACKAGES" =~ $names ]]; then
+            echo "::error::apt-packages must be Debian package names separated by single spaces (lower case letters, digits, '.', '+' and '-', each starting with a letter or digit and not ending in '-', which apt-get reads as remove)"
+            exit 1
+          fi
+          read -ra extra <<< "$APT_PACKAGES"
+          packages+=("${extra[@]}")
+        fi
+        if [ "$RECOMMENDS" = "false" ]; then
+          options+=(--no-install-recommends)
+        fi
+        sudo apt-get update -q
+        for name in "${extra[@]}"; do
+          known=$(apt-cache pkgnames -- "$name")
+          if ! grep -xF -- "$name" <<< "$known" > /dev/null; then
+            echo "::error::apt-packages names a package apt doesn't know; each name must be exactly a package's, since apt-get reads an unknown name with '.' or '+' as a pattern"
+            exit 1
+          fi
+        done
+        sudo apt-get install -yq "${options[@]}" "${packages[@]}"

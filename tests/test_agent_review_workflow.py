@@ -732,6 +732,12 @@ class LockedClaudeCodeTest(unittest.TestCase):
         self.assertEqual(mapping(npm[0]["schedule"])["interval"], "weekly")
         self.assertEqual(mapping(npm[0]["cooldown"])["default-days"], "7")
 
+    def test_dependabot_bumps_the_setup_actions_with_the_workflows(self) -> None:
+        dependabot = mapping(self_check.parse((cli.ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")))
+        updates = [mapping(u) for u in dependabot["updates"]]
+        actions = [u for u in updates if u.get("package-ecosystem") == "github-actions"]
+        self.assertEqual([(u.get("directory"), u["directories"]) for u in actions], [(None, ["/", "/.github/actions/*"])])
+
 
 def always_risky_in_caller() -> list[str]:
     text = CALLER.read_text(encoding="utf-8")
@@ -753,6 +759,14 @@ class FleetsOwnSecondReviewScopeTest(unittest.TestCase):
         for path in reusable:
             relative = path.relative_to(cli.ROOT).as_posix()
             self.assertTrue(any(ar.matches(relative, pattern) for pattern in listed), relative)
+
+    def test_every_setup_action_is_covered(self) -> None:
+        listed = always_risky_in_caller()
+        actions = sorted((cli.ROOT / ".github" / "actions").glob("*/*"))
+        self.assertTrue(actions)
+        for path in actions:
+            relative = path.relative_to(cli.ROOT).as_posix()
+            self.assertTrue(ar.listed(relative, listed), relative)
 
     def test_the_release_workflow_is_covered(self) -> None:
         listed = always_risky_in_caller()
