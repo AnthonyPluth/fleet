@@ -1274,6 +1274,64 @@ Darkroom still publishes with its own `docker.yml`, and [Darkroom#785](https://g
 | Build arguments | `DARKROOM_VERSION`, `DARKROOM_COMMIT` | `VERSION`, `COMMIT`, with the same values, so its Dockerfile takes these names in the pull request that moves it |
 | Untagged versions | Kept | Deleted after each publish; `cleanup: false` keeps them. Tagged versions stay either way |
 
+## iPhone app: build and tests
+
+`.github/workflows/ios.yml` (`workflow_call`) builds an app's iPhone shell and runs its unit tests on a simulator, for Runway and Waypoint: XcodeGen writes the Xcode project from `ios/project.yml`, `xcodebuild test` builds the app and runs its scheme's tests, unsigned, on the newest iOS's highest-numbered iPhone (an `iPhone 17`, or its Pro where there is no plain one), and the built app must then hold `public/index.html`, `capacitor.config.json` (Capacitor exits the app at launch without them) and each of `bundle-files`. `contents: read` only, no secrets. The caller keeps the workflow name "iOS" (what the merge gate lists), the triggers with their path filters and the concurrency group.
+
+```yaml
+name: iOS
+
+on:
+  push:
+    branches: [main]
+    paths: [ios/**, "!ios/**/*.md", runway/static/ios-icon-1024.png, .github/workflows/ios.yml]
+  pull_request:
+    branches: [main]
+    paths: [ios/**, "!ios/**/*.md", runway/static/ios-icon-1024.png, .github/workflows/ios.yml]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ios-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    name: iOS build and tests
+    permissions:
+      contents: read
+    uses: AnthonyPluth/fleet/.github/workflows/ios.yml@<commit>   # vX.Y.Z
+    with:
+      project: Runway
+      bundle-files: |
+        StoreEngine/engine.html
+        StoreEngine/engine.js
+        StoreEngine/importers/page.js
+        StoreEngine/importers/util.js
+        StoreEngine/importers/stores.js
+        StoreEngine/importers/amazon.js
+        StoreEngine/importers/target.js
+        StoreEngine/importers/costco.js
+        StoreEngine/importers/carta.js
+```
+
+That is Runway's. Waypoint's has its own icon among the paths and passes `project: Waypoint` and `npm: true`, with no `bundle-files`. The status becomes `iOS build and tests / Build and test`; the merge gate counts the "iOS" workflow, whose name is unchanged.
+
+The runner (GitHub's `xcode-27`), the Xcode (27.2, whose iOS SDK must be 27.x) and XcodeGen (2.49.0, checked against its SHA-256) are fleet's, not inputs, so a new Xcode is one change in fleet. They are set up by [`setup-ios`](../.github/actions/setup-ios/action.yml), one of [fleet's own actions](#verify-control-smoke-verify-flows), which a workflow of fleet's that signs the app can share: its inputs are `directory` (`ios`), `npm` (`false`) and `npm-cache` (`true`), and the steps after it get `DEVELOPER_DIR`.
+
+| Input | Default | What |
+| --- | --- | --- |
+| `project` | required | The Xcode project's name, which is also its scheme's and its app's: letters and digits, starting with a letter |
+| `npm` | `false` | Install the npm packages of `working-directory` first (`npm ci`, with npm's cache), on Node 22 |
+| `bundle-files` | none | Files the built app must hold beside the two every app must, one path inside the app per line, of letters, digits and `._@+-` between single slashes. A path that leads out of the app, or anything else, fails the job before the build |
+| `working-directory` | `ios` | The iPhone app's directory, with its `project.yml` |
+| `fleet-ref` | the workflow's own commit | Kept for the convention (fleet's self-test only); nothing reads it |
+
+fleet's own "Self-test iOS" runs it on a fixture app, with `npm`, for a pull request that changes the workflow, its actions or the fixture.
+
+GitHub doesn't always have a Mac free: a job that no runner takes in 15 minutes is cancelled with "The job was not acquired by Runner of type hosted even after multiple attempts", which fails the merge gate, as in the apps' own workflows. Nothing ran, so re-run the failed job.
+
 ## Tidy releases
 
 `.github/workflows/tidy-releases.yml` (`workflow_call`) takes back versions that shouldn't have been released: each one's GitHub release, its tag and its image in the GitHub Container Registry, after pointing floating image tags elsewhere if asked. It never deletes the newest version, nor an image still tagged `latest` or with a floating tag it wasn't asked to move. The caller keeps the `workflow_dispatch` inputs and the concurrency group it shares with its `docker.yml` on `main`, so it waits for a release in progress (check that no Docker image run is queued on `main` first, and don't push to `main` while it waits).

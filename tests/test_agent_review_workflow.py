@@ -506,24 +506,38 @@ class CallerTest(unittest.TestCase):
         text = GATE_CALLER.read_text(encoding="utf-8")
         workflow = mapping(self_check.parse(text))
         self.assertEqual(workflow["name"], "Merge gate")
-        self.assertEqual(mapping(mapping(workflow["on"])["workflow_run"])["workflows"], "[fleet CI, Release check, Self-test]")
+        self.assertEqual(mapping(mapping(workflow["on"])["workflow_run"])["workflows"],
+                         "[fleet CI, Release check, Self-test, Self-test iOS]")
         self.assertIn("      required-workflows: |\n        fleet CI\n        Release check\n        Self-test\n", text)
         inputs = mapping(mapping(mapping(workflow["jobs"])["gate"])["with"])
         self.assertEqual((inputs["require-codex-review"], inputs["automerge-dependabot"]), ("true", "false"))
         self.assertEqual(set(inputs), {"sha", "pr", "required-workflows", "require-codex-review", "automerge-dependabot"})
 
-    def test_the_gate_listens_to_every_pull_request_workflow_and_none_skips_one(self) -> None:
+    def test_the_gate_listens_to_every_pull_request_workflow_and_requires_the_ones_none_can_skip(self) -> None:
         names = []
+        always = []
         for path in sorted(WORKFLOWS.glob("*.yml")):
             workflow = mapping(self_check.parse(path.read_text(encoding="utf-8")))
             triggers = workflow["on"]
             if isinstance(triggers, dict) and "pull_request" in triggers:
                 names.append(workflow["name"])
-                self.assertLessEqual(set(triggers["pull_request"] or {}), {"types"},
-                                     f"{path.name}: a filter that skips a pull request leaves the gate waiting for it")
-        gate = mapping(self_check.parse(GATE_CALLER.read_text(encoding="utf-8")))
-        listed = mapping(mapping(gate["on"])["workflow_run"])["workflows"]
+                if set(triggers["pull_request"] or {}) <= {"types"}:
+                    always.append(workflow["name"])
+        text = GATE_CALLER.read_text(encoding="utf-8")
+        listed = mapping(mapping(mapping(self_check.parse(text))["on"])["workflow_run"])["workflows"]
         self.assertEqual(sorted(names), sorted(listed.strip("[]").split(", ")))
+        required = re.search(r"^      required-workflows: \|\n((?:        .*\n)+)", text, re.MULTILINE)
+        assert required
+        self.assertEqual(sorted(always), sorted(line.strip() for line in required.group(1).splitlines()),
+                         "a filter that skips a pull request leaves a gate that requires the workflow waiting for it")
+
+    def test_the_gate_listens_to_the_ios_self_test_and_doesnt_require_it(self) -> None:
+        text = GATE_CALLER.read_text(encoding="utf-8")
+        name = mapping(self_check.parse((WORKFLOWS / "self-test-ios.yml").read_text(encoding="utf-8")))["name"]
+        self.assertEqual(name, "Self-test iOS")
+        listed = mapping(mapping(mapping(self_check.parse(text))["on"])["workflow_run"])["workflows"]
+        self.assertIn(name, listed.strip("[]").split(", "))
+        self.assertNotIn(f"        {name}\n", text)
 
     def test_the_gate_is_the_documented_caller_but_for_the_local_path_and_its_inputs(self) -> None:
         documented = next(text for _, text in snippets() if "/.github/workflows/merge-gate.yml@" in text)
@@ -788,7 +802,7 @@ class FleetsOwnSecondReviewScopeTest(unittest.TestCase):
         listed = always_risky_in_caller()
         exempt = [path.name for path in sorted(WORKFLOWS.glob("*.yml"))
                   if not any(ar.matches(path.relative_to(cli.ROOT).as_posix(), pattern) for pattern in listed)]
-        self.assertEqual(exempt, ["ci.yml", "self-test.yml"])
+        self.assertEqual(exempt, ["ci.yml", "self-test-ios.yml", "self-test.yml"])
 
 
 if __name__ == "__main__":

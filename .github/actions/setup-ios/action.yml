@@ -1,0 +1,59 @@
+name: Set up Xcode and an app's project
+description: Xcode with the iOS SDK App Store Connect asks for, XcodeGen, the npm packages when asked, and the Xcode project XcodeGen writes. Run after actions/checkout, on a runner with that Xcode. Later steps get DEVELOPER_DIR.
+
+# fleet's reusable workflows name this as `$/.github/actions/setup-ios` (AGENTS.md). The Xcode is fleet's to choose, not
+# an input: to move the apps to a new one, change the step below and the `runs-on:` of each workflow that uses this
+# (tests/test_ios_workflow.py holds the two to the same major version).
+inputs:
+  directory:
+    description: The iPhone app's directory, with its project.yml, relative to the repository.
+    default: ios
+  npm:
+    description: Set to `true` to install the directory's npm packages first (its package-lock.json), on Node 22.
+    default: "false"
+  npm-cache:
+    description: Set to `false` to read and save no npm cache (a job that signs what it builds).
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node and the packages
+      if: inputs.npm == 'true'
+      uses: $/.github/actions/setup-node-app
+      with:
+        directory: ${{ inputs.directory }}
+        node-version: "22"
+        cache: ${{ inputs.npm-cache }}
+    # App Store Connect requires the iOS 27 SDK from April 2027 (ITMS-90725). Xcode 27.2 is a release, not a beta; the
+    # image's default Xcode.app is 27.1. If an upload is refused with ITMS-90534 on 27.2, try Xcode_27.1.app.
+    - name: Select Xcode 27.2 and require the iOS 27 SDK
+      shell: bash
+      run: |
+        export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+        [ -d "$DEVELOPER_DIR" ] || { echo "::error::Xcode 27.2 is not at $DEVELOPER_DIR on this runner image."; ls /Applications; exit 1; }
+        echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
+        xcodebuild -version
+        [ "$(xcodebuild -version | sed -n 's/^Xcode \([0-9]*\).*/\1/p')" -ge 27 ]
+        sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+        [[ "$sdk" == 27.* ]] || { echo "::error::The iOS SDK is $sdk, not 27.x."; exit 1; }
+    # A fixed release checked against its SHA-256 (of that release's xcodegen.zip), not whatever Homebrew has that day.
+    # To update: download the new release's xcodegen.zip, and change both values to its version and `shasum -a 256` of it.
+    - name: Install XcodeGen
+      shell: bash
+      env:
+        XCODEGEN_VERSION: 2.49.0
+        XCODEGEN_SHA256: ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53
+      run: |
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" \
+          "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+        echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+        unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+        rm -f "$RUNNER_TEMP/xcodegen.zip"
+    # Run from the unpacked folder: it finds its setting presets in ../share/xcodegen next to bin/.
+    - name: Generate the Xcode project
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      run: |
+        "$RUNNER_TEMP/xcodegen/bin/xcodegen" --version
+        "$RUNNER_TEMP/xcodegen/bin/xcodegen"
