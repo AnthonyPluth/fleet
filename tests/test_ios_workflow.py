@@ -202,6 +202,11 @@ class SimulatorTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(env, "SIMULATOR_UDID=iOS-27-2:iPhone 17\n")
 
+    def test_a_higher_number_wins_even_where_it_has_only_a_pro(self) -> None:
+        result, env = self.pick({"iOS-27-2": ["iPhone 17", "iPhone 18 Pro", "iPhone 18 Pro Max", "iPhone 17 Pro"], "iOS-26-5": ["iPhone 18"]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(env, "SIMULATOR_UDID=iOS-27-2:iPhone 18 Pro\n")
+
     def test_no_simulator_fails_and_says_so(self) -> None:
         for devices in ({}, {"iOS-27-2": ["iPhone Duo", "iPad Pro"]}, {"tvOS-27-2": ["iPhone 17"]}):
             with self.subTest(devices=devices):
