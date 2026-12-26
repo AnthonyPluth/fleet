@@ -1,10 +1,12 @@
 name: Docker image
 
-# The reusable image pipeline (FLEET-DOCKER): build an app's image for Intel/AMD and ARM with the next version baked
-# in, check it starts, publish it to the GitHub Container Registry as ghcr.io/<owner>/<image>:<version> (plus v<version>
-# and, on main's newest commit, :latest, :<major>.<minor> and :<major>), tag the release and publish a GitHub Release
-# for it, then delete untagged leftovers. It replaces each app's own build, publish and cleanup jobs; the app keeps its
-# tests, its web app's checks and the path filter that picks which of them a pull request runs, which differ per app.
+# The reusable image pipeline (FLEET-DOCKER): build an app's image for Intel/AMD and ARM (`platforms`) with the next
+# version baked in, check it starts, publish it to the GitHub Container Registry as ghcr.io/<owner>/<image>:<version>
+# (plus v<version> and, on main's newest commit, :latest, :<major>.<minor> and :<major>), tag the release and publish a
+# GitHub Release for it, then delete untagged leftovers. It replaces each app's own build, publish and cleanup jobs; the
+# app keeps its tests, its web app's checks and the path filter that picks which of them a pull request runs, which
+# differ per app. The version is the VERSION build argument; COMMIT, the commit being built, is one too, on a pull
+# request as well, and an image that declares no `ARG COMMIT` comes out the same without it.
 #
 # It is called twice from the app's docker.yml, so the image builds while the tests run and is published only once they
 # pass, as before: once with `publish: false` (the default) for the build, in parallel with the tests, and once with
@@ -78,6 +80,10 @@ on:
         description: A Postgres image ("postgres:16", or "postgres:16@sha256:..." to pin it by digest) the start check runs on a private Docker network, with the host smoke-db and the user, password and database all smoke, so smoke-env can pass DATABASE_URL=postgresql://smoke:smoke@smoke-db:5432/smoke; its data is on tmpfs with fsync off, and the start check waits until it accepts connections. Empty (the default) starts no database.
         type: string
         default: ""
+      platforms:
+        description: The platforms to build and publish for, "linux/amd64", "linux/arm64" or both with a comma between them; the second image's too. Pass it on both calls, like image.
+        type: string
+        default: linux/amd64,linux/arm64
       second-image:
         description: A second image's name in the owner's registry ("darkroom-browser"), lowercase, built from the same context and published under the same release; empty (the default) for none. Pass it on both calls, like image.
         type: string
@@ -145,7 +151,7 @@ defaults:
     shell: bash
 
 jobs:
-  # Works out the version, builds the image for this runner and checks it starts, then builds it for Intel/AMD and ARM
+  # Works out the version, builds the image for this runner and checks it starts, then builds it for each platform
   # into the build cache. It has no permission to publish anything and sends nothing out.
   build:
     name: Build
@@ -163,6 +169,7 @@ jobs:
       - name: Check the inputs
         env:
           IMAGE: ${{ inputs.image }}
+          PLATFORMS: ${{ inputs.platforms }}
           SMOKE_PORT: ${{ inputs.smoke-port }}
           SMOKE_ENV: ${{ inputs.smoke-env }}
           SMOKE_POSTGRES: ${{ inputs.smoke-postgres }}
@@ -176,6 +183,9 @@ jobs:
         run: |
           if ! [[ "$IMAGE" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]]; then
             echo "::error::image must be a lowercase image name (letters, digits and . _ - between them)"; exit 1
+          fi
+          if ! [[ "$PLATFORMS" =~ ^linux/(amd64|arm64)(,linux/(amd64|arm64))?$ ]]; then
+            echo "::error::platforms must be linux/amd64, linux/arm64 or both with a comma between them"; exit 1
           fi
           if ! [[ "$SMOKE_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$SMOKE_PORT" -gt 65535 ]; then
             echo "::error::smoke-port must be a port number"; exit 1
@@ -265,7 +275,7 @@ jobs:
         run: rm -rf .fleet
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1   # v4.4.0
-        if: steps.next.outputs.version != '' && steps.next.outputs.skip != 'true'
+        if: steps.next.outputs.version != '' && steps.next.outputs.skip != 'true' && contains(inputs.platforms, 'arm64')
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069   # v4.4.1
         if: steps.next.outputs.skip != 'true'
 
@@ -278,7 +288,9 @@ jobs:
           file: ${{ inputs.dockerfile }}
           load: true
           tags: ${{ inputs.image }}:smoke
-          build-args: ${{ steps.next.outputs.version != '' && format('VERSION={0}', steps.next.outputs.version) || '' }}
+          build-args: |
+            ${{ steps.next.outputs.version != '' && format('VERSION={0}', steps.next.outputs.version) || '' }}
+            COMMIT=${{ github.sha }}
           cache-from: type=gha
       - name: Check the image starts
         if: steps.next.outputs.skip != 'true'
@@ -333,7 +345,9 @@ jobs:
           file: ${{ inputs.second-dockerfile }}
           load: true
           tags: ${{ inputs.second-image }}:smoke
-          build-args: ${{ steps.next.outputs.version != '' && format('VERSION={0}', steps.next.outputs.version) || '' }}
+          build-args: |
+            ${{ steps.next.outputs.version != '' && format('VERSION={0}', steps.next.outputs.version) || '' }}
+            COMMIT=${{ github.sha }}
           cache-from: type=gha,scope=${{ inputs.second-image }}
       # Its command as the entrypoint, each line one argument (after the image, so none is read as an option of
       # docker's), in a container run as a deployment runs it. --rm removes it however the command ends.
@@ -372,28 +386,30 @@ jobs:
 
       # The slow part (ARM is built under emulation), done now: into the build cache only, which publish reads back.
       # Only when there is a version to release.
-      - name: Build for Intel/AMD and ARM (not pushed)
+      - name: Build for each platform (not pushed)
         if: steps.next.outputs.version != '' && steps.next.outputs.skip != 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc   # v7.4.0
         with:
           context: ${{ inputs.context }}
           file: ${{ inputs.dockerfile }}
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ inputs.platforms }}
           push: false
           build-args: |
             VERSION=${{ steps.next.outputs.version }}
+            COMMIT=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Build the second image for Intel/AMD and ARM (not pushed)
+      - name: Build the second image for each platform (not pushed)
         if: steps.next.outputs.version != '' && steps.next.outputs.skip != 'true' && inputs.second-image != ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc   # v7.4.0
         with:
           context: ${{ inputs.context }}
           file: ${{ inputs.second-dockerfile }}
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ inputs.platforms }}
           push: false
           build-args: |
             VERSION=${{ steps.next.outputs.version }}
+            COMMIT=${{ github.sha }}
           cache-from: type=gha,scope=${{ inputs.second-image }}
           cache-to: type=gha,mode=max,scope=${{ inputs.second-image }}
 
@@ -412,6 +428,7 @@ jobs:
       - name: Check the inputs
         env:
           IMAGE: ${{ inputs.image }}
+          PLATFORMS: ${{ inputs.platforms }}
           VERSION: ${{ inputs.version }}
           NEW: ${{ inputs.new }}
           NEWEST: ${{ inputs.newest }}
@@ -420,6 +437,9 @@ jobs:
         run: |
           if ! [[ "$IMAGE" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]]; then
             echo "::error::image must be a lowercase image name (letters, digits and . _ - between them)"; exit 1
+          fi
+          if ! [[ "$PLATFORMS" =~ ^linux/(amd64|arm64)(,linux/(amd64|arm64))?$ ]]; then
+            echo "::error::platforms must be linux/amd64, linux/arm64 or both with a comma between them"; exit 1
           fi
           if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::version must be the build's version output (v1.2.3)"; exit 1
@@ -451,6 +471,7 @@ jobs:
           echo "SECOND_IMAGE=${SECOND_NAME:+ghcr.io/$owner/$SECOND_NAME}" >> "$GITHUB_ENV"
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1   # v4.4.0
+        if: contains(inputs.platforms, 'arm64')
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069   # v4.4.1
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550   # v4.8.0
@@ -486,11 +507,12 @@ jobs:
         with:
           context: ${{ inputs.context }}
           file: ${{ inputs.dockerfile }}
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ inputs.platforms }}
           push: true
           tags: ${{ steps.tags.outputs.list }}
           build-args: |
             VERSION=${{ inputs.version }}
+            COMMIT=${{ github.sha }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -502,11 +524,12 @@ jobs:
         with:
           context: ${{ inputs.context }}
           file: ${{ inputs.second-dockerfile }}
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ inputs.platforms }}
           push: true
           tags: ${{ steps.tags.outputs.second }}
           build-args: |
             VERSION=${{ inputs.version }}
+            COMMIT=${{ github.sha }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}

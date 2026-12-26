@@ -42,12 +42,12 @@ test:
 self-check:
 	$(FLEET) self-check
 
-# actionlint and zizmor over fleet's workflows. zizmor runs its online audits only when GH_TOKEN is set (as in CI);
-# without it, --offline keeps a local run from failing on GitHub's API limits.
+# actionlint over fleet's workflows, and zizmor over them and the setup actions they share. zizmor runs its online
+# audits only when GH_TOKEN is set (as in CI); without it, --offline keeps a local run from failing on GitHub's API limits.
 ZIZMOR_FLAGS ?= $(if $(GH_TOKEN),,--offline)
 workflows:
 	$(ACTIONLINT)
-	$(ZIZMOR) $(ZIZMOR_FLAGS) .github/workflows/
+	$(ZIZMOR) $(ZIZMOR_FLAGS) .github/workflows/ .github/actions/
 
 # The marketplace and the plugin (its manifest, hooks, skills and agent), warnings included.
 plugin:

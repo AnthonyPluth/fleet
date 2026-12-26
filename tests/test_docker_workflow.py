@@ -22,6 +22,8 @@ FLEET_CHECKOUT_REF = "${{ inputs.fleet-ref || job.workflow_sha }}"
 SECOND_INPUTS = ("second-image", "second-dockerfile", "second-smoke-command", "second-smoke-seccomp", "second-smoke-shm-size")
 COMPOSE_INPUTS = ("compose-file", "compose-env")
 HAS_SECOND = "inputs.second-image != ''"
+PLATFORMS = "linux/amd64,linux/arm64"
+FOR_ARM = "contains(inputs.platforms, 'arm64')"
 Node = dict[str, Any]
 
 
@@ -99,6 +101,16 @@ def with_fake_docker(text: str, env: dict[str, str]) -> subprocess.CompletedProc
         return bash(text, {"PATH": f"{bin_dir}:/usr/bin:/bin", **env})
 
 
+def build_steps(job: str) -> list[str]:
+    return [step["name"] for step in steps(job) if str(step.get("uses", "")).startswith("docker/build-push-action@")]
+
+
+def build_args(job: str, name: str) -> list[str]:
+    after = step_text(job, name)
+    after = after[after.index(" " * 10 + "build-args: |") + 1:]
+    return [line.strip() for line in itertools.takewhile(lambda line: line.startswith(" " * 12), after)]
+
+
 def flat(value: str) -> str:
     return " ".join(value.split())
 
@@ -163,7 +175,8 @@ class Shape(unittest.TestCase):
         self.assertEqual((inputs["build-timeout-minutes"]["type"], inputs["build-timeout-minutes"]["default"]), ("number", "45"))
         self.assertEqual(inputs["runs-on"]["default"], '"ubuntu-latest"')
         self.assertEqual(set(inputs), {"image", "publish", "version", "new", "newest", "context", "dockerfile", "smoke-port",
-                                       "smoke-env", "smoke-postgres", "cleanup", "build-timeout-minutes", "runs-on", "fleet-ref",
+                                       "smoke-env", "smoke-postgres", "platforms", "cleanup", "build-timeout-minutes", "runs-on",
+                                       "fleet-ref",
                                        *SECOND_INPUTS, *COMPOSE_INPUTS})
         outputs = parsed(DOCKER)["on"]["workflow_call"]["outputs"]
         self.assertEqual(set(outputs), {"version", "new", "newest", "skip"})
@@ -232,7 +245,8 @@ class Gates(unittest.TestCase):
     def test_the_build_never_pushes_and_builds_for_arm_only_with_a_version(self) -> None:
         for step in steps("build"):
             self.assertNotEqual(step.get("with", {}).get("push"), "true")
-        first, second = (steps("build")[index] for index in positions("build", "linux/amd64,linux/arm64"))
+        first = named("build", "Build for each platform (not pushed)")
+        second = named("build", "Build the second image for each platform (not pushed)")
         self.assertEqual(first["if"], "steps.next.outputs.version != '' && steps.next.outputs.skip != 'true'")
         self.assertEqual(second["if"], f"{first['if']} && {HAS_SECOND}")
         for multi in (first, second):
@@ -256,8 +270,8 @@ class Gates(unittest.TestCase):
                 "cache-from: type=gha": "cache-from: type=gha,scope=${{ inputs.second-image }}",
                 "cache-to: type=gha,mode=max": "cache-to: type=gha,mode=max,scope=${{ inputs.second-image }}"}
         for job, first, second in (("build", "Build for this runner", "Build the second image for this runner"),
-                                   ("build", "Build for Intel/AMD and ARM (not pushed)",
-                                    "Build the second image for Intel/AMD and ARM (not pushed)"),
+                                   ("build", "Build for each platform (not pushed)",
+                                    "Build the second image for each platform (not pushed)"),
                                    ("publish", "Push (from the build's cache)", "Push the second image (from the build's cache)")):
             with self.subTest(step=second):
                 expected = [swap.get(line.strip(), line.strip()) for line in step_text(job, first) if "if:" not in line]
@@ -272,8 +286,42 @@ class Gates(unittest.TestCase):
         self.assertEqual(named("build", "Check the Compose file")["if"],
                          "steps.next.outputs.skip != 'true' && inputs.compose-file != ''")
         for name in ("Check the second image", "Check the Compose file"):
-            self.assertLess(index_of("build", name), index_of("build", "Build for Intel/AMD and ARM (not pushed)"))
+            self.assertLess(index_of("build", name), index_of("build", "Build for each platform (not pushed)"))
         self.assertGreater(index_of("build", "Check the second image"), index_of("build", "Build the second image for this runner"))
+
+
+class Platforms(unittest.TestCase):
+    def test_the_default_platforms_are_todays(self) -> None:
+        given = parsed(DOCKER)["on"]["workflow_call"]["inputs"]["platforms"]
+        self.assertEqual((given["type"], given["default"]), ("string", PLATFORMS))
+        self.assertNotIn("required", given)
+        for job in jobs():
+            for step in re.split(r"(?m)^      - ", job_text(job))[1:]:
+                if not step.startswith("name: Check the inputs\n"):
+                    self.assertNotIn("linux/", step)
+        for job in ("build", "publish"):
+            for name in build_steps(job):
+                with self.subTest(job=job, step=name):
+                    self.assertEqual(named(job, name)["with"].get("platforms"),
+                                     None if "for this runner" in name else "${{ inputs.platforms }}")
+
+    def test_qemu_only_for_arm(self) -> None:
+        build = steps("build")[position("build", "docker/setup-qemu-action@")]
+        self.assertEqual(build["if"], "steps.next.outputs.version != '' && steps.next.outputs.skip != 'true' && " + FOR_ARM)
+        self.assertEqual(steps("publish")[position("publish", "docker/setup-qemu-action@")]["if"], FOR_ARM)
+
+    def test_the_same_arguments_reach_every_build(self) -> None:
+        commit = "COMMIT=${{ github.sha }}"
+        smoke = ["${{ steps.next.outputs.version != '' && format('VERSION={0}', steps.next.outputs.version) || '' }}", commit]
+        given = {(job, name): build_args(job, name) for job in ("build", "publish") for name in build_steps(job)}
+        cached = ["VERSION=${{ steps.next.outputs.version }}", commit]
+        pushed = [line.replace("steps.next.outputs.version", "inputs.version") for line in cached]
+        self.assertEqual(given, {("build", "Build for this runner"): smoke,
+                                 ("build", "Build the second image for this runner"): smoke,
+                                 ("build", "Build for each platform (not pushed)"): cached,
+                                 ("build", "Build the second image for each platform (not pushed)"): cached,
+                                 ("publish", "Push (from the build's cache)"): pushed,
+                                 ("publish", "Push the second image (from the build's cache)"): pushed})
 
 
 class Version(unittest.TestCase):
@@ -301,7 +349,7 @@ class Version(unittest.TestCase):
 
 class Scripts(unittest.TestCase):
     def check(self, **env: str) -> subprocess.CompletedProcess[str]:
-        values = {"IMAGE": "runway", "SMOKE_PORT": "8765", "SMOKE_ENV": "", "SMOKE_POSTGRES": "", **env}
+        values = {"IMAGE": "runway", "PLATFORMS": PLATFORMS, "SMOKE_PORT": "8765", "SMOKE_ENV": "", "SMOKE_POSTGRES": "", **env}
         return bash(script("build", "Check the inputs"), values)
 
     def test_the_build_refuses_a_bad_image_port_or_environment_line(self) -> None:
@@ -354,7 +402,7 @@ class Scripts(unittest.TestCase):
         self.assertEqual(self.check(SECOND_IMAGE="", SECOND_DOCKERFILE="", COMPOSE_FILE_INPUT="").returncode, 0)
 
     def publish_check(self, **env: str) -> subprocess.CompletedProcess[str]:
-        values = {"IMAGE": "waypoint", "VERSION": "v1.2.3", "NEW": "true", "NEWEST": "false", **env}
+        values = {"IMAGE": "waypoint", "PLATFORMS": PLATFORMS, "VERSION": "v1.2.3", "NEW": "true", "NEWEST": "false", **env}
         return bash(script("publish", "Check the inputs"), values)
 
     def test_the_publish_refuses_anything_but_the_builds_outputs(self) -> None:
@@ -372,6 +420,18 @@ class Scripts(unittest.TestCase):
                 result = self.publish_check(**{**good, **env})
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("::error::", result.stdout)
+
+    def test_a_bad_platform_is_refused_in_both_jobs(self) -> None:
+        for check in (self.check, self.publish_check):
+            for good in (PLATFORMS, "linux/amd64", "linux/arm64", "linux/arm64,linux/amd64"):
+                with self.subTest(check=check.__name__, good=good):
+                    self.assertEqual(check(PLATFORMS=good).returncode, 0)
+            for bad in ("linux/386", "linux/amd64,", "linux/amd64 --push", "linux/amd64\n--push", "linux/amd64, linux/arm64",
+                        "windows/amd64", ""):
+                with self.subTest(check=check.__name__, bad=bad):
+                    result = check(PLATFORMS=bad)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("::error::platforms must be", result.stdout)
 
     def test_the_image_names_are_lowercase_and_the_second_is_empty_without_one(self) -> None:
         text = script("publish", "Image names (registry names must be lowercase)")
@@ -528,6 +588,17 @@ class SelfTest(unittest.TestCase):
         self.assertRegex(text, r"(?m)^USER 65534")
         self.assertIn('[ \\"$FLEET_SMOKE\\" = on ]', text)
         self.assertIn("-p 8765", text)
+
+    def test_the_fixture_builds_only_with_a_commit(self) -> None:
+        text = FIXTURE.read_text(encoding="utf-8")
+        found = re.search(r'(?m)^ARG COMMIT=""\nRUN (.*)$', text)
+        assert found
+        for commit, code in (("0123456789abcdef0123456789abcdef01234567", 0), ("", 1), ("0123456", 1), ("G" * 40, 1), ("a" * 41, 1)):
+            with self.subTest(commit=commit):
+                self.assertEqual(bash(found.group(1), {"COMMIT": commit}).returncode, code)
+
+    def test_the_second_fixture_takes_no_commit_as_an_app_that_declares_none(self) -> None:
+        self.assertNotIn("COMMIT", (FIXTURES / "Dockerfile.second").read_text(encoding="utf-8"))
 
     def test_the_self_test_builds_and_checks_a_second_image_and_a_compose_file(self) -> None:
         given = parsed(SELF_TEST)["jobs"]["docker"]["with"]

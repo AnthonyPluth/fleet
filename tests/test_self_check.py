@@ -231,6 +231,64 @@ class FleetRefTest(unittest.TestCase):
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("job other checks out AnthonyPluth/fleet with no `Check fleet's commit` step", errors[0])
 
+    def test_a_reusable_workflow_names_fleets_actions_by_self_reference(self) -> None:
+        pinned = "AnthonyPluth/fleet/.github/actions/x@" + "a" * 40
+        for uses, reason in (("./.github/actions/x", "a path in the caller's checkout"),
+                             ("./.fleet/.github/actions/x", "a path in the caller's checkout"),
+                             (pinned, "a fixed version of fleet"),
+                             (pinned.lower(), "a fixed version of fleet")):
+            with self.subTest(uses=uses):
+                repo = Repo(self)
+                (repo.workflows / "reusable.yml").write_text(f"{ok_text()}      - uses: {uses}\n", encoding="utf-8")
+                self.assertEqual(self_check.check(repo.root), [
+                    f".github/workflows/reusable.yml: job run uses {uses}, {reason}: name fleet's own action as "
+                    "`$/.github/actions/<name>`, which GitHub reads at the commit of the file it stands in"])
+        repo = Repo(self)
+        (repo.workflows / "reusable.yml").write_text(ok_text() + "      - uses: $/.github/actions/x\n", encoding="utf-8")
+        self.assertEqual(self_check.check(repo.root), [])
+
+    def test_a_setup_action_names_another_by_self_reference_too(self) -> None:
+        name = ".github/actions/y/action.yml"
+        for uses, wrong in (("$/.github/actions/x", False), ("./.github/actions/x", True)):
+            with self.subTest(uses=uses):
+                repo = Repo(self)
+                write(repo.root, name, f"name: Y\nruns:\n  using: composite\n  steps:\n    - uses: {uses}\n")
+                errors = self_check.check(repo.root)
+                self.assertEqual(len(errors), int(wrong), errors)
+                if wrong:
+                    self.assertIn(f"{name}: the action uses {uses}, a path in the caller's checkout", errors[0])
+
+    def test_a_setup_action_is_held_to_the_fleet_ref_rules_too(self) -> None:
+        name = ".github/actions/y/action.yml"
+        checkout = "    - uses: actions/checkout@" + "a" * 40 + "\n      with:\n        repository: AnthonyPluth/fleet\n        ref: "
+        refused = (f"{name}: the action checks out AnthonyPluth/fleet, which it never needs: its own files, and the rest of "
+                   "fleet at the same commit, are already on the runner (`$GITHUB_ACTION_PATH`)")
+        for case, step, start in (
+                ("a checkout at another ref", checkout + "main\n", refused),
+                ("a checkout at the workflow's ref", checkout + "${{ inputs.fleet-ref || job.workflow_sha }}\n", refused),
+                ("reading FLEET_REF", '    - shell: bash\n      run: echo "$FLEET_REF"\n', f"{name}:6: reads FLEET_REF"),
+                ("setting FLEET_REF", "    - shell: bash\n      run: make x\n      env:\n        FLEET_REF: v9.0.0\n",
+                 f"{name}:8: sets FLEET_REF (runs.steps.0.env.FLEET_REF)")):
+            with self.subTest(case=case):
+                repo = Repo(self)
+                write(repo.root, name, f"name: Y\nruns:\n  using: composite\n  steps:\n{step}")
+                found = self_check.check(repo.root)
+                self.assertEqual(len(found), 1, found)
+                self.assertTrue(found[0].startswith(start), found[0])
+
+    def test_a_workflow_no_app_calls_may_use_a_path_in_its_checkout(self) -> None:
+        repo = Repo(self)
+        write(repo.root, ".github/workflows/ci.yml",
+              "name: CI\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.github/actions/x\n")
+        self.assertEqual(self_check.check(repo.root), [])
+
+    def test_an_action_outside_the_yaml_subset_is_reported_not_skipped(self) -> None:
+        repo = Repo(self)
+        write(repo.root, ".github/actions/y/action.yml", "name: Y\nruns:\n  <<: *steps\n")
+        errors = self_check.check(repo.root)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(".github/actions/y/action.yml: line 3: ", errors[0])
+
     def test_reading_fleet_ref_fails_and_naming_it_in_a_comment_passes(self) -> None:
         repo = Repo(self)
         text = ok_text().replace("      - name: Say so\n",

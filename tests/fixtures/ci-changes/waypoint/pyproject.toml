@@ -1,0 +1,12 @@
+[project]
+name = "waypoint"
+dependencies = ["example==1.0"]
+
+[tool.fleet]
+skills = ".claude/skills"
+
+[tool.fleet.ci]
+web-only = ["frontend/"]
+backend-only = ["waypoint/", "tests/", "pyproject.toml", "poetry.lock"]
+web-also = ["waypoint/static/"]
+web-affected-tests = true

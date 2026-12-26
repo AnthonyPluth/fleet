@@ -1,8 +1,12 @@
-# actionlint 1.7.12, its newest release, doesn't know the job context's workflow_* properties yet, so it reports the
-# `${{ job.workflow_sha }}` that fleet's checkouts use (the fleet-ref convention in AGENTS.md) as undefined. GitHub
-# documents it: https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context. Only that one
-# message is ignored; delete this file once actionlint knows the property.
+# actionlint 1.7.12, its newest release, doesn't know two things GitHub documents, and only those two messages are
+# ignored: the job context's workflow_* properties, so it reports the `${{ job.workflow_sha }}` that fleet's checkouts use
+# (the fleet-ref convention in AGENTS.md) as undefined
+# (https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context), and `$/<path>`, an action of
+# the repository and commit the workflow's own file is from, which takes no ref
+# (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepsuses). Delete each
+# line once actionlint knows what it is for.
 paths:
   .github/workflows/**/*.{yml,yaml}:
     ignore:
       - 'property "workflow_sha" is not defined in object type \{check_run_id: number; container: '
+      - 'specifying action "\$/\.github/actions/[a-z-]+" in invalid format because ref is missing'

@@ -1,0 +1,56 @@
+name: Set up Node and an app's packages
+description: Node, an npm project's packages (npm ci, with npm's cache) and, when asked, a cached Playwright browser. Run after actions/checkout.
+
+# fleet's reusable workflows name this as `$/.github/actions/setup-node-app` (AGENTS.md).
+inputs:
+  directory:
+    description: The npm project, with its package-lock.json, relative to the repository (`frontend`, `docs`).
+    required: true
+  node-version-file:
+    description: The file naming the Node version, relative to the repository.
+    default: .nvmrc
+  node-version:
+    description: The Node version itself, which wins over node-version-file.
+    default: ""
+  install:
+    description: Set to `false` to set up Node alone (a job that needs no node_modules).
+    default: "true"
+  cache:
+    description: Set to `false` to read and save no cache, npm's or the browser's (a job that signs what it builds).
+    default: "true"
+  browser:
+    description: The Playwright browser to install with its system packages (`chromium`), at the version of the project's locked Playwright, so it needs the packages installed. Empty installs none.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    # setup-node also caches by itself when a package.json names npm as its package manager, unless
+    # package-manager-cache is off; `cache` alone decides here.
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce   # v7.2.0
+      with:
+        node-version: ${{ inputs.node-version }}
+        node-version-file: ${{ inputs.node-version == '' && inputs.node-version-file || '' }}
+        cache: ${{ inputs.cache == 'true' && 'npm' || '' }}
+        package-manager-cache: "false"
+        cache-dependency-path: ${{ inputs.directory }}/package-lock.json
+    - name: Install the packages
+      if: inputs.install == 'true'
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      run: npm ci --no-audit --no-fund
+    - name: Cache the browser
+      if: inputs.cache == 'true' && inputs.browser != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-${{ inputs.browser }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('{0}/package-lock.json', inputs.directory)) }}
+    # The runner has no browser where Playwright looks, so take the one the locked version is built for. It runs after a
+    # cache hit too: Playwright downloads only what it doesn't find, and the browser's system packages aren't cached.
+    - name: Install the browser
+      if: inputs.browser != ''
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        BROWSER: ${{ inputs.browser }}
+      run: npx playwright install --with-deps "$BROWSER"

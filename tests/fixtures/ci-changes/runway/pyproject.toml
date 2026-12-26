@@ -1,0 +1,13 @@
+[project]
+name = "runway"
+dependencies = ["example==1.0"]
+
+[tool.fleet]
+skills = ".claude/skills"
+
+[tool.fleet.ci]
+web-only = ["frontend/"]
+backend-only = ["runway/", "tests/", "pyproject.toml", "poetry.lock"]
+web-also = ["runway/static/"]
+web-affected-tests = true
+web-tests-all = ["ios/Runway/StoreEngine/", "ios/Tests/StoreURLCases.json"]
