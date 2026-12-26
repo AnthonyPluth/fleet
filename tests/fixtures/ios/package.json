@@ -1,0 +1,9 @@
+{
+  "name": "ios-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The self-test's stand-in for an iPhone app's npm project, with nothing to install",
+  "scripts": {
+    "install": "node -p process.version > Fixture/public/npm.txt"
+  }
+}

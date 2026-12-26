@@ -1,0 +1,4 @@
+node_modules/
+Fixture.xcodeproj/
+build/
+Fixture/public/npm.txt

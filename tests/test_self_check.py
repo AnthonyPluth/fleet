@@ -479,6 +479,19 @@ class SelfTestCallsTest(unittest.TestCase):
         self.assertIn("job reusable", errors[0])
         self.assertIn("job pinned", errors[1])
 
+    def test_both_self_tests_pass_the_fleet_ref(self) -> None:
+        repo = Repo(self)
+        for name, job in (("self-test-ios.yml", "fixture"), ("self-test-ios.yml", self_check.OWN_COMMIT_JOB),
+                          ("self-test-macos-26.yml", "fixture"), ("self-test-b.yaml", "fixture")):
+            with self.subTest(name=name, job=job):
+                call = f"on: pull_request\njobs:\n  {job}:\n    uses: ./.github/workflows/ios.yml\n    with:\n      project: Fixture\n"
+                (repo.workflows / name).write_text(call, encoding="utf-8")
+                self.assertEqual(self_check.check(repo.root), [
+                    f".github/workflows/{name}: job {job} calls ./.github/workflows/ios.yml without "
+                    "`fleet-ref: ${{ github.sha }}`"])
+                (repo.workflows / name).write_text(call + "      fleet-ref: ${{ github.sha }}\n", encoding="utf-8")
+                self.assertEqual(self_check.check(repo.root), [])
+
     def test_the_own_commit_call_must_pass_no_fleet_ref(self) -> None:
         repo = Repo(self)
         text = (WORKFLOW_FIXTURES / "self-test-ok.yml").read_text(encoding="utf-8")

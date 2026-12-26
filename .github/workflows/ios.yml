@@ -1,0 +1,132 @@
+name: iOS
+
+# The reusable build and tests of an iPhone app shell (`ios/`), for Runway and Waypoint: XcodeGen writes the project from
+# its project.yml, xcodebuild builds the app and runs its unit tests on an iPhone simulator, unsigned, and the built app
+# must hold the files it needs. `contents: read` only, no secret. The signed upload to TestFlight is a workflow of its
+# own.
+#
+# The caller (docs/adopting.md has the snippet) keeps the workflow name (what the merge gate lists), the triggers with
+# their path filters (only a change to the app needs a Mac; a pull request without one has no run, which the merge gate
+# treats as nothing to wait for) and the concurrency group. The Xcode and the runner's label are fleet's, not inputs, so a
+# new Xcode is one change here (.github/actions/setup-ios).
+on:
+  workflow_call:
+    inputs:
+      project:
+        description: The name of the Xcode project XcodeGen writes, which is also its scheme's and its app's ("Runway"); letters and digits, starting with a letter.
+        type: string
+        required: true
+      npm:
+        description: Install the app's npm packages first (package-lock.json in working-directory), on Node 22.
+        type: boolean
+        default: false
+      bundle-files:
+        description: Files the built app must hold beside public/index.html and capacitor.config.json, which every app must; one path inside the app per line ("StoreEngine/engine.js"), of letters, digits and "._@+-" between single slashes.
+        type: string
+        default: ""
+      working-directory:
+        description: The iPhone app's directory, with its project.yml (the self-test passes its fixture).
+        type: string
+        default: ios
+      fleet-ref:
+        description: The fleet ref (the self-test passes its own commit). Nothing reads it, since fleet's setup action comes from this workflow's own commit; kept for the convention every reusable workflow follows.
+        type: string
+        default: ""
+
+permissions: {}
+
+# bash, which runs each step with -eo pipefail: a command that fails inside a pipeline fails the step. The runner's is
+# macOS's own bash 3.2.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build and test
+    # GitHub's hosted Xcode 27 image (actions/runner-images README: "Xcode 27 | arm64 | `xcode-27` or `xcode-27-xlarge`";
+    # images/macos/xcode-27-arm64-Readme.md lists Xcode 27.0, 27.1 (the default) and 27.2 with the iOS 27.0-27.2 SDKs).
+    runs-on: xcode-27   # hosted: the iOS 27 SDK needs Xcode 27 and macos-26 stops at iOS 26.5
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      # Before the checkout, so that a mistyped input costs seconds, not a build.
+      - name: Check the inputs
+        env:
+          PROJECT: ${{ inputs.project }}
+          BUNDLE_FILES: ${{ inputs.bundle-files }}
+        run: |
+          [[ "$PROJECT" =~ ^[A-Za-z][A-Za-z0-9]*$ ]] || { echo "::error::project must be letters and digits, starting with a letter: the name of the Xcode project, its scheme and its app."; exit 1; }
+          path='^[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*$'
+          number=0
+          while IFS= read -r file; do
+            number=$((number + 1))
+            [ -n "$file" ] || continue
+            if [[ ! "$file" =~ $path || "/$file/" == */./* || "/$file/" == */../* ]]; then
+              echo "::error::bundle-files, line $number, isn't a path inside the app: letters, digits and '._@+-' between single slashes, with no '.' or '..' and no slash at either end."
+              exit 1
+            fi
+          done <<< "$BUNDLE_FILES"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      # fleet's own setup action, read at this workflow's own commit: `$/` needs no checkout of fleet.
+      - name: Set up Xcode and the project
+        uses: $/.github/actions/setup-ios
+        with:
+          directory: ${{ inputs.working-directory }}
+          npm: ${{ inputs.npm }}
+      - name: Pick an iPhone simulator
+        run: |
+          xcrun simctl list devices available
+          # A plain numbered iPhone ("iPhone 17", "iPhone 17 Pro") on the newest iOS runtime: the Xcode 27 image's runtimes
+          # also list devices such as "iPhone Duo", which a pick of the first name starting with "iPhone" could choose.
+          udid=$(xcrun simctl list devices available -j | python3 -I -c '
+          import json, re, sys
+          picks = []
+          for runtime, devices in json.load(sys.stdin)["devices"].items():
+              v = re.search(r"\.iOS-(\d+)-(\d+)$", runtime)
+              for d in devices if v else []:
+                  m = re.fullmatch(r"iPhone (\d+)( Pro)?", d["name"])
+                  if m:
+                      picks.append(((int(v[1]), int(v[2])), int(m[1]), not m[2], d["name"], runtime, d["udid"]))
+          if not picks:
+              sys.exit("No iPhone <number> or iPhone <number> Pro simulator is available.")
+          best = max(picks)
+          print("Simulator:", best[3], best[4], file=sys.stderr)
+          print(best[5])
+          ')
+          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+      - name: Build and test
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          PROJECT: ${{ inputs.project }}
+        run: |
+          xcodebuild test \
+            -project "$PROJECT.xcodeproj" \
+            -scheme "$PROJECT" \
+            -destination "id=$SIMULATOR_UDID" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+      # Capacitor exits the app at launch when public/ or capacitor.config.json is missing from the bundle (a mistake in an
+      # app's project.yml once left them out); bundle-files are what else the app can't do without.
+      - name: Check the app bundle holds what the app needs
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          PROJECT: ${{ inputs.project }}
+          BUNDLE_FILES: ${{ inputs.bundle-files }}
+          DIRECTORY: ${{ inputs.working-directory }}
+        run: |
+          app="build/Build/Products/Debug-iphonesimulator/$PROJECT.app"
+          [ -d "$app" ] || { echo "::error::The built app is not at $app."; exit 1; }
+          missing=0
+          while IFS= read -r file; do
+            if [ -n "$file" ] && [ ! -f "$app/$file" ]; then
+              echo "::error::$file is missing from $PROJECT.app, so the app would exit at launch or lack it. Check the sources in $DIRECTORY/project.yml."
+              missing=1
+            fi
+          done <<< "public/index.html"$'\n'"capacitor.config.json"$'\n'"$BUNDLE_FILES"
+          exit "$missing"
