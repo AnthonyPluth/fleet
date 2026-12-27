@@ -222,17 +222,17 @@ def mined(repo: str) -> dict[str, int]:
     found = gh("--paginate", f"repos/{repo}/issues?state=all&labels={LABEL}&per_page={PER_PAGE}")
     markers: dict[str, int] = {}
     for issue in found if isinstance(found, list) else []:
-        if not isinstance(issue, dict) or "pull_request" in issue or not isinstance(issue.get("number"), int):
+        if not isinstance(issue, dict) or "pull_request" in issue:
             continue
-        user = issue.get("user")
-        if not isinstance(user, dict) or user.get("login") != BOT:
+        number, user = issue.get("number"), issue.get("user")
+        if not isinstance(number, int) or not isinstance(user, dict) or user.get("login") != BOT:
             continue
         text = issue.get("body")
         for line in text.splitlines() if isinstance(text, str) else []:
             marker = MINED.match(line.strip())
             if marker:
                 row_id = marker.group("id")
-                markers[row_id] = min(markers.get(row_id, issue["number"]), issue["number"])
+                markers[row_id] = min(markers.get(row_id, number), number)
     return markers
 
 

@@ -75,6 +75,7 @@ CHANGELOG = """# Changelog
 """
 PUSH_STEP = "Push the branch and open or update the pull request"
 CODEX_STEP = "Ask Codex to review the pull request"
+TOKEN_ACTION = "actions/create-github-app-token@"
 STUB_GH = """
 import json
 import os
@@ -623,6 +624,12 @@ class SyncWorkflow(unittest.TestCase):
         self.workflow = parsed(SYNC)
         self.steps = step_sources(self.text, "sync")
 
+    def token_step(self) -> str:
+        names = [name for name in self.steps if name.startswith(TOKEN_ACTION)]
+        self.assertEqual(len(names), 1, names)
+        self.assertRegex(names[0], rf"\A{re.escape(TOKEN_ACTION)}[0-9a-f]{{40}}   # v\d+\.\d+\.\d+\Z")
+        return names[0]
+
     def test_the_inputs_the_secret_and_the_outputs(self) -> None:
         call = mapping(mapping(self.workflow["on"])["workflow_call"])
         inputs = mapping(call["inputs"])
@@ -666,13 +673,13 @@ class SyncWorkflow(unittest.TestCase):
 
     def test_the_private_key_is_read_by_the_token_step_alone(self) -> None:
         holders = [name for name, source in self.steps.items() if "secrets.FLEET_BOT_PRIVATE_KEY" in source]
-        self.assertEqual(sorted(holders), ["The App is configured", "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc   # v3.4.0"])
+        self.assertEqual(sorted(holders), ["The App is configured", self.token_step()])
         guard = self.steps["The App is configured"]
         self.assertIn("HAS_KEY: ${{ secrets.FLEET_BOT_PRIVATE_KEY != '' }}", guard)
         self.assertNotIn("${{ secrets.FLEET_BOT_PRIVATE_KEY }}", guard)
 
     def test_the_token_is_narrowed_and_used_by_the_push_step_alone(self) -> None:
-        token = next(source for name, source in self.steps.items() if name.startswith("actions/create-github-app-token@"))
+        token = self.steps[self.token_step()]
         self.assertIn("permission-contents: write", token)
         self.assertIn("permission-pull-requests: write", token)
         self.assertEqual(sorted(re.findall(r"permission-[\w-]+", token)), ["permission-contents", "permission-pull-requests"])
@@ -709,7 +716,7 @@ class SyncWorkflow(unittest.TestCase):
         self.assertIn('[[ "$existing" =~ ^[0-9]+$ ]]', script)
         self.assertIn('[[ "$bot_id" =~ ^[0-9]+$ ]]', script)
         self.assertIn("--input", script)
-        for step in ("Open the migration issue unless one is open", "Push the branch and open or update the pull request", "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc   # v3.4.0", "The App is configured"):
+        for step in ("Open the migration issue unless one is open", "Push the branch and open or update the pull request", self.token_step(), "The App is configured"):
             self.assertIn("inputs.fixture == ''", self.steps[step], step)
             self.assertIn("!inputs.dry-run", self.steps[step], step)
 
