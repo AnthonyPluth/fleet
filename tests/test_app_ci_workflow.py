@@ -190,9 +190,9 @@ class JobsTest(unittest.TestCase):
         for name, job in jobs().items():
             if name in UNWANTED:
                 continue
-            wanted = f"contains(fromJSON(needs.changes.outputs.jobs), '{name}')"
+            wanted = f"contains(fromJSON(needs.changes.outputs.jobs || '[]'), '{name}')"
             if name == "coverage":
-                self.assertIn(wanted.replace("jobs)", "jobs || '[]')"), job["if"])
+                self.assertIn(wanted, job["if"])
             else:
                 self.assertEqual((job["needs"], job["if"]), ("changes", wanted), name)
         self.assertNotIn("if", jobs()["changes"])

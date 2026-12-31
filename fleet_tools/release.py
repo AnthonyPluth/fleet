@@ -45,7 +45,6 @@ SNIPPET_VERSION = re.compile(r"(?P<head>uses: AnthonyPluth/fleet/\S+@\S+[ \t]+#[
                              r"|fleet sync --to[ \t]+|fleet:begin [a-z0-9-]+[ \t]+)(?P<tag>[^\s\"/]*)")
 FLEET_URL = re.compile(r"(?:github\.com/AnthonyPluth/fleet(?:\.git)?@|raw\.githubusercontent\.com/AnthonyPluth/fleet/)(?P<ref>[^\s\"'/]*)")
 COMMIT_PLACEHOLDER = "<commit>"
-SYNCED_COMMIT = "$$(sed -n 2p .fleet/version)"
 FIXTURES = Path("tests/fixtures")
 FIXTURE_COMMIT = "0123456789abcdef0123456789abcdef01234567"
 FIXTURE_VERSION = f"v{FOLDED}"
@@ -305,8 +304,7 @@ def adopting_errors(text: str, name: Path = ADOPTING) -> list[str]:
     errors += [f"{name.as_posix()}:{number}: a snippet fetches fleet at {match.group('ref')[:40]!r}, a ref that can move; "
                "name the commit (`@<commit>`)"
                for number, line in fenced_lines(text) for match in FLEET_URL.finditer(line)
-               if match.group("ref") != COMMIT_PLACEHOLDER and not agents_md.COMMIT.fullmatch(match.group("ref"))
-               and not line.startswith(SYNCED_COMMIT, match.start("ref"))]
+               if match.group("ref") != COMMIT_PLACEHOLDER and not agents_md.COMMIT.fullmatch(match.group("ref"))]
     return errors
 
 

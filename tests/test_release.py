@@ -175,11 +175,6 @@ class StampTest(unittest.TestCase):
         edit(self.root / release.ADOPTING, old, f'fleet@{"a" * 40}" fleet sync')
         self.assertEqual(self_check.check(self.root), [])
 
-    def test_a_make_recipe_may_read_the_commit_fleet_sync_wrote(self) -> None:
-        self.assertIn(f"fleet@{release.SYNCED_COMMIT}", (self.root / release.ADOPTING).read_text(encoding="utf-8"))
-        edit(self.root / release.ADOPTING, release.SYNCED_COMMIT, "$$(sed -n 1p .fleet/version)")
-        self.assert_one_error("docs/adopting.md:", "a ref that can move")
-
     def test_a_version_outside_a_snippet_is_prose(self) -> None:
         edit(self.root / release.ADOPTING, "# Adopting fleet\n", "# Adopting fleet\n\nSince v6.0.0 (`fleet sync --to v6.0.0`).\n")
         self.assertEqual(self_check.check(self.root), [])

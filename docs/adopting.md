@@ -462,16 +462,16 @@ Without the variable that names its directory, each writes nothing.
 
 #### Checking the split before a push
 
-[`app-ci.yml`](#app-checks) runs the shards, and its `coverage` job proves the split from the tests they found, so an app needs no target for `run` and may do without one for `check`. One that wants the proof in `make check` lays fleet, at the commit in `.fleet/version`, over Poetry's environment with `uv run`:
+[`app-ci.yml`](#app-checks) runs the shards, and its `coverage` job proves the split from the tests they found, so an app needs no target for `run` and may do without one for `check`. One that wants the proof in `make check` lays fleet over Poetry's environment with `uv run`:
 
 ```make
 shard-check:
 	PATH="$$HOME/.local/bin:$$PATH" uv run --no-project --python "$$(poetry env info --executable)" \
-	  --with "fleet @ git+https://github.com/AnthonyPluth/fleet@$$(sed -n 2p .fleet/version)" \
+	  --with "fleet @ git+https://github.com/AnthonyPluth/fleet@<commit>" \
 	  python3 -E -s -m fleet_tools.cli shard-tests check --root . --weights tools/test_weights.json
 ```
 
-`uv run --with` makes a throwaway environment that sees both fleet and the app's packages and changes neither. `uv` is the one `tools/fleet` installs. Add `--split-from` where the workflow's `split-classes-from` is set. It runs no test: Waypoint's suite takes 9 seconds.
+For `<commit>`, write `$$(sed -n 2p .fleet/version)`: that is the commit `tools/fleet` runs, and it moves with `fleet sync`. `uv run --with` makes a throwaway environment that sees both fleet and the app's packages and changes neither. `uv` is the one `tools/fleet` installs. Add `--split-from` where the workflow's `split-classes-from` is set. It runs no test: Waypoint's suite takes 9 seconds.
 
 ## `[tool.fleet]`
 
@@ -1251,7 +1251,7 @@ jobs:
 | --- | --- | --- |
 | `changes` | always | Checks the inputs, then decides which of the jobs below the change needs ([What a change runs](#what-a-change-runs)). A push, or a base without `[tool.fleet.ci]`, runs them all |
 | `lint` | backend | pip-audit, ruff, mypy and import-linter, each even after another failed |
-| `sqlite`, `postgres` | backend, one runner per shard | One shard of the tests ([Sharded tests](#sharded-tests)), class by class, on as many processes as the runner has CPUs (4 to 16), with `TMPDIR` in memory. `postgres` starts a throwaway server for each shard |
+| `sqlite`, `postgres` | backend, one runner per shard | One shard of the tests ([Sharded tests](#sharded-tests)), class by class, on as many processes as the runner has CPUs (4 to 16), with `TMPDIR` in memory. `postgres` starts a throwaway server for each shard. A shard has 30 minutes |
 | `coverage` | after both, when they passed | Proves for each database that its shards found the same tests and between them chose each exactly once, then combines the coverage, writes the report to the run's summary and holds it to the floors |
 | `codecov` | with `codecov`, after the tests, passed or not | Uploads the coverage and the test results. It can't fail the run and stops after 5 minutes; `ok` doesn't wait for it, but a caller's next job does, as it waits for the whole call |
 | `generated` | always | `make feature-map-check`, `make api-contract-check` and `fleet no-comments`, each even after another failed |

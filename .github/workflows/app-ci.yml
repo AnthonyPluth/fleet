@@ -239,7 +239,7 @@ jobs:
   # The checks of the Python code that need its dependencies and no database, each even after another failed.
   lint:
     needs: changes
-    if: contains(fromJSON(needs.changes.outputs.jobs), 'lint')
+    if: contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'lint')
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 15
     permissions:
@@ -290,7 +290,7 @@ jobs:
   # and works out the same split by itself, and saves which tests it found and chose for `coverage` to prove.
   sqlite:
     needs: changes
-    if: contains(fromJSON(needs.changes.outputs.jobs), 'sqlite')
+    if: contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'sqlite')
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 30
     permissions:
@@ -381,7 +381,7 @@ jobs:
   # The same tests on Postgres, each shard with a throwaway server of its own.
   postgres:
     needs: changes
-    if: contains(fromJSON(needs.changes.outputs.jobs), 'postgres')
+    if: contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'postgres')
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 30
     permissions:
@@ -716,7 +716,7 @@ jobs:
   # after the setup, whose Python is then the `python3` here.
   generated:
     needs: changes
-    if: contains(fromJSON(needs.changes.outputs.jobs), 'generated')
+    if: contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'generated')
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 15
     permissions:
@@ -765,7 +765,7 @@ jobs:
   # The test modules that read documentation, on a change to documentation alone, where the jobs above don't run.
   docs-tests:
     needs: changes
-    if: contains(fromJSON(needs.changes.outputs.jobs), 'docs-tests')
+    if: contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'docs-tests')
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 15
     permissions:
@@ -817,7 +817,7 @@ jobs:
   # packs are security.yml's.
   semgrep-rules:
     needs: changes
-    if: contains(fromJSON(needs.changes.outputs.jobs), 'semgrep-rules')
+    if: contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'semgrep-rules')
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 15
     permissions:
