@@ -1,0 +1,6 @@
+rules:
+  - id: fixture-no-float-money
+    languages: [python]
+    severity: ERROR
+    message: An amount is whole cents; a float loses some of them. Use fixture.money.cents.
+    pattern: float($AMOUNT)

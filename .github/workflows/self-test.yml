@@ -793,6 +793,51 @@ jobs:
       apt-packages: hello libimage-exiftool-perl
       timeout-minutes: 10
 
+  # An app's checks on a fixture app (tests/fixtures/app-ci/): its tests on SQLite and, over two shards that split its one
+  # class of 60 tests, on Postgres; the proof of the split and the coverage floor; the linters; the generated files; and
+  # its own Semgrep rule. On Postgres one of its tests reads back two of the server's settings, so postgres-options must
+  # reach the server and win over the workflow's own; another needs the Debian package. A file of it parses only on the
+  # fixture's Python, so the check for comments must run on that one. The accepted finding names a version the lockfile
+  # doesn't have, so it must do nothing. Only fleet's documentation tests don't run here: every pull request to fleet adds
+  # a changelog fragment, which is more than documentation.
+  app-ci:
+    name: App checks (fixture)
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/app-ci.yml   # zizmor: ignore[self-repository] fleet self-check requires this form
+    with:
+      fleet-ref: ${{ github.sha }}
+      working-directory: tests/fixtures/app-ci
+      python-version: "3.14"
+      sqlite-shards: 1
+      postgres: "16"
+      postgres-shards: 2
+      postgres-options: |
+        shared_buffers=256MB
+        log_checkpoints=off
+      database-url-variable: TEST_DATABASE_URL
+      coverage-from: sqlite
+      split-classes-from: 50
+      semgrep-rules: fixture
+      apt-packages: hello
+      audit-ignore: |
+        CVE-2000-0001 psycopg 0.0.1
+
+  # The output a caller publishes on. It runs whatever became of the call, as a caller's own condition would.
+  app-ci-ok:
+    name: App checks (fixture) say ok
+    needs: [app-ci]
+    if: always()
+    runs-on: ubuntu-latest   # hosted: fleet's own CI, one comparison
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: ok is true
+        env:
+          OK: ${{ needs.app-ci.outputs.ok }}
+        run: '[ "$OK" = true ] || { echo "::error::app-ci.yml''s ok is ''$OK'', not true, so an app wouldn''t publish"; exit 1; }'
+
   # The docs build on a fixture tree (tests/fixtures/docs/): Node from its .nvmrc with npm's cache keyed on its lockfile,
   # no browser, and its `make docs-build` writes the one page the site check looks for. A pull request never deploys:
   # the upload and the deploy job run only on main. The called deploy job asks for `pages: write` and `id-token: write`,

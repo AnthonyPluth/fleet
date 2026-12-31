@@ -1,0 +1,61 @@
+[project]
+name = "app-ci-fixture"
+version = "0.0.0"
+description = "The self-test's stand-in for an app whose checks app-ci.yml runs"
+requires-python = ">=3.14,<4.0"
+dependencies = ["psycopg[binary] (>=3.2)"]
+
+[tool.poetry]
+package-mode = false
+
+# What app-ci.yml needs of an app's Poetry environment, at the versions the apps pin.
+[tool.poetry.group.dev.dependencies]
+ruff = "0.17.8"
+mypy = "2.5.0"
+coverage = "7.18.0"
+unittest-parallel = "1.8.6"
+pip-audit = "2.10.1"
+import-linter = "2.18"
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.ruff]
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "UP", "SIM", "RUF", "I"]
+
+[tool.mypy]
+python_version = "3.14"
+files = ["fixture"]
+strict = true
+
+[tool.importlinter]
+root_package = "fixture"
+
+[[tool.importlinter.contracts]]
+name = "Money knows nothing of the store"
+type = "layers"
+layers = ["fixture.store", "fixture.money"]
+
+[tool.coverage.run]
+source = ["."]
+omit = ["tests/*", "tools/*"]
+relative_files = true
+
+[tool.coverage.report]
+include = ["fixture/*"]
+
+# The paths these settings take are from the repository's root, which is fleet's: none is named, so whatever isn't
+# documentation runs every Python job.
+[tool.fleet.ci]
+docs-tests = true
+
+[tool.fleet.coverage]
+overall = 80
+modules = { "fixture/" = 80 }
+
+[tool.fleet.no-comments]
+paths = ["fixture", "tests", "tools"]

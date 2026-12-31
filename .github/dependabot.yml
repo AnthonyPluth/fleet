@@ -17,6 +17,20 @@ updates:
     commit-message:
       prefix: deps
 
+  # The self-test's fixture app (app-ci.yml's), whose locked tools its lint job audits like an app's
+  - package-ecosystem: pip
+    directory: /tests/fixtures/app-ci
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      fixture:
+        patterns: ["*"]
+    commit-message:
+      prefix: deps
+
   # Actions used by fleet's own workflows, by the reusable workflows the apps call (.github/workflows/) and by the setup
   # actions those share (.github/actions/)
   - package-ecosystem: github-actions
