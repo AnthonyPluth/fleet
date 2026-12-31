@@ -13,7 +13,7 @@ package-mode = false
 ruff = "0.17.8"
 mypy = "2.5.0"
 coverage = "7.18.0"
-unittest-parallel = "1.8.6"
+unittest-parallel = "1.9.0"
 pip-audit = "2.10.1"
 import-linter = "2.18"
 
