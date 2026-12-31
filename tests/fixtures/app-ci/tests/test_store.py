@@ -18,7 +18,7 @@ class TotalTest(Case):
     def test_amounts_add_up(self) -> None:
         for amount in ("1.05", "2", "0.5"):
             self.store.add(amount)
-        self.assertEqual(self.store.total(), 356 if URL else 355)
+        self.assertEqual(self.store.total(), 355)
 
 
 class ManyAmountsTest(Case):
