@@ -1,0 +1,885 @@
+name: App checks
+
+# An app's own checks on every pull request and push, for Runway, Waypoint and Darkroom: which of them the change needs
+# (`fleet ci-changes`), the Python tests on SQLite, on Postgres or on both, split over runners (`fleet shard-tests`),
+# the proof that every test ran once, the coverage floor, the linters, the generated files and the app's own Semgrep
+# rules. The web app's jobs come later, beside these. It publishes nothing: `contents: read` for every job, the pull
+# request's list of files for `changes`, and one optional secret, Codecov's token, for `codecov` alone.
+#
+# `ok` is the one output: "true" only when `changes` said what had to run and each of those jobs passed. Publish on it
+# and nothing else: a job of a called workflow that was skipped, or whose runner died, doesn't fail the call by itself.
+#
+# The caller (docs/adopting.md has the snippet) keeps the workflow name (what the merge gate lists), the triggers and the
+# concurrency group, and calls this once per run, because the artifacts are named per run. The app is checked out into
+# app/ and fleet into .fleet/ beside it, so the app's own .fleet/version stays and its linters never read fleet's files.
+on:
+  workflow_call:
+    inputs:
+      python-version:
+        description: The Python the app's image runs, in quotes ("3.14").
+        type: string
+        required: true
+      sqlite-shards:
+        description: How many runners the tests on SQLite are split over; 0 runs no such job.
+        type: number
+        default: 0
+      postgres-shards:
+        description: How many runners the tests on Postgres are split over, each with a Postgres of its own; 0 runs no such job. Needs postgres.
+        type: number
+        default: 0
+      postgres:
+        description: The tag of the official Postgres image the tests run on ("16"), pulled through Google's mirror of Docker Hub.
+        type: string
+        default: ""
+      postgres-options:
+        description: Server settings for that Postgres beside fleet's own, which they win over, one name=value per line ("wal_level=minimal").
+        type: string
+        default: ""
+      database-url-variable:
+        description: The environment variable the app's tests read the Postgres URL from.
+        type: string
+        default: DATABASE_URL
+      coverage-from:
+        description: Which tests measure coverage, "sqlite" or "postgres"; empty measures none.
+        type: string
+        default: ""
+      coverage-floor:
+        description: Hold the coverage to the floors in [tool.fleet.coverage], and fail without that table. Pass false for an app that has none yet.
+        type: boolean
+        default: true
+      split-classes-from:
+        description: Split a test class of this many tests or more over the shards, test by test; 0 never splits a class.
+        type: number
+        default: 0
+      test-weights:
+        description: The file of seconds per test class the shards are balanced on, relative to the app; without the file, a class counts by its number of tests.
+        type: string
+        default: tools/test_weights.json
+      apt-packages:
+        description: Debian packages the tests need, separated by single spaces ("libimage-exiftool-perl libheif1"), without the ones apt only recommends.
+        type: string
+        default: ""
+      audit-ignore:
+        description: Accepted findings of pip-audit, one "<id> <package> <version>" per line ("CVE-2026-0001 pillow 13.0.0"); each holds only while poetry.lock has that version of the package.
+        type: string
+        default: ""
+      semgrep-rules:
+        description: Paths, separated by spaces, to scan with the app's own Semgrep rules (.semgrep/*.yml) on every change, failing on any finding ("darkroom run.py"); empty runs no such job.
+        type: string
+        default: ""
+      codecov:
+        description: Send the coverage and the test results of coverage-from's tests to Codecov. Needs the CODECOV_TOKEN secret.
+        type: boolean
+        default: false
+      timings:
+        description: Measure each test's time instead of the coverage, print the slowest and write a new weights file (the test-weights artifact). For a manual run.
+        type: boolean
+        default: false
+      working-directory:
+        description: The app's root within its checkout (the self-test passes its fixture).
+        type: string
+        default: "."
+      runs-on:
+        description: The runner, as JSON ('"ubuntu-latest"', or a label array). Waypoint passes its vars.RUNS_ON expression.
+        type: string
+        default: '"ubuntu-latest"'
+      fleet-ref:
+        description: The fleet ref to run the tools from (the self-test passes its own commit).
+        type: string
+        default: ""
+    secrets:
+      CODECOV_TOKEN:
+        description: Codecov's upload token, read by the `codecov` job alone. Without it nothing fails.
+        required: false
+    outputs:
+      ok:
+        description: '"true" only when every job the change needs passed and no other failed; anything else (or nothing at all) means don''t publish.'
+        value: ${{ jobs.result.outputs.ok }}
+
+permissions: {}
+
+# bash, which runs each step with -eo pipefail: a command that fails inside a pipeline fails the step.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Which jobs the change needs, as `jobs`, a JSON list of their names. Each job below runs when it is named there, and
+  # `result` holds that it passed, so one list decides both. The settings that count are the base's ([tool.fleet.ci]), and
+  # a change to [tool.fleet] or under .github/ runs everything, so a pull request can't switch off its own tests.
+  changes:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read      # the pull request's list of changed files
+    outputs:
+      directory: ${{ steps.inputs.outputs.directory }}
+      jobs: ${{ steps.decide.outputs.jobs }}
+      sqlite: ${{ steps.decide.outputs.sqlite }}
+      postgres: ${{ steps.decide.outputs.postgres }}
+    steps:
+      # Every other job waits for this one, so a mistyped input costs seconds and no job ever sees it. apt-packages is
+      # checked by the action that installs them. `directory` is where the app is once it is checked out into app/.
+      - name: Check the inputs
+        id: inputs
+        env:
+          PYTHON_VERSION: ${{ inputs.python-version }}
+          SQLITE_SHARDS: ${{ inputs.sqlite-shards }}
+          POSTGRES_SHARDS: ${{ inputs.postgres-shards }}
+          POSTGRES: ${{ inputs.postgres }}
+          POSTGRES_OPTIONS: ${{ inputs.postgres-options }}
+          DATABASE_URL_VARIABLE: ${{ inputs.database-url-variable }}
+          COVERAGE_FROM: ${{ inputs.coverage-from }}
+          SPLIT_CLASSES_FROM: ${{ inputs.split-classes-from }}
+          TEST_WEIGHTS: ${{ inputs.test-weights }}
+          AUDIT_IGNORE: ${{ inputs.audit-ignore }}
+          SEMGREP_RULES: ${{ inputs.semgrep-rules }}
+          CODECOV: ${{ inputs.codecov }}
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        run: |
+          refuse() { echo "::error::$1"; exit 1; }
+          inside() {
+            [[ "$1" =~ ^[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*$ && "$1" != -* && "/$1/" != */./* && "/$1/" != */../* ]]
+          }
+          lines() {
+            local number=0 line
+            while IFS= read -r line; do
+              number=$((number + 1))
+              [ -z "$line" ] || [[ "$line" =~ $2 ]] || refuse "$1, line $number, isn't $3."
+            done <<< "$4"
+          }
+          [[ "$PYTHON_VERSION" =~ ^3\.[0-9]{1,2}(\.[0-9]{1,2})?$ ]] || refuse 'python-version must be a version of Python 3 in quotes ("3.14").'
+          count='^(0|[1-9][0-9]?)$'
+          [[ "$SQLITE_SHARDS" =~ $count ]] || refuse "sqlite-shards must be a whole number from 0 to 99."
+          [[ "$POSTGRES_SHARDS" =~ $count ]] || refuse "postgres-shards must be a whole number from 0 to 99."
+          [[ "$SPLIT_CLASSES_FROM" =~ ^(0|[1-9][0-9]{0,4})$ ]] || refuse "split-classes-from must be a whole number, 0 to split no class."
+          if [ "$POSTGRES_SHARDS" = 0 ]; then
+            [ -z "$POSTGRES$POSTGRES_OPTIONS" ] || refuse "postgres and postgres-options need postgres-shards: with 0 of them no test runs on Postgres."
+          else
+            [[ "$POSTGRES" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || refuse 'postgres-shards needs postgres, the tag of the Postgres image to test on ("16").'
+          fi
+          lines postgres-options '^[a-z_]+=[A-Za-z0-9._-]+$' "a server setting as name=value (letters, digits and '._-' in the value)" "$POSTGRES_OPTIONS"
+          [[ "$DATABASE_URL_VARIABLE" =~ ^[A-Z][A-Z0-9_]*$ ]] || refuse "database-url-variable must be an environment variable's name, in capitals."
+          case "$COVERAGE_FROM" in
+            "") [ "$CODECOV" != true ] || refuse "codecov needs coverage-from: without it there is no report to send." ;;
+            sqlite) [ "$SQLITE_SHARDS" != 0 ] || refuse "coverage-from is sqlite, and sqlite-shards is 0." ;;
+            postgres) [ "$POSTGRES_SHARDS" != 0 ] || refuse "coverage-from is postgres, and postgres-shards is 0." ;;
+            *) refuse "coverage-from must be sqlite, postgres or empty." ;;
+          esac
+          [ -z "$TEST_WEIGHTS" ] || inside "$TEST_WEIGHTS" || refuse "test-weights must be a path inside the app."
+          lines audit-ignore '^[A-Za-z][A-Za-z0-9-]* [a-z0-9]+(-[a-z0-9]+)* [0-9][A-Za-z0-9.!+]*$' "'<id> <package> <version>', as pip-audit and poetry.lock write them" "$AUDIT_IGNORE"
+          read -ra scanned <<< "$SEMGREP_RULES"
+          [ "$(wc -l <<< "${SEMGREP_RULES%$'\n'}")" = 1 ] || refuse "semgrep-rules must be on one line: only the first would be scanned."
+          for path in "${scanned[@]}"; do
+            [ "$path" = . ] || inside "$path" || refuse "semgrep-rules must be paths inside the app, separated by spaces."
+          done
+          if [ "$WORKING_DIRECTORY" = . ]; then
+            echo "directory=app" >> "$GITHUB_OUTPUT"
+          else
+            inside "$WORKING_DIRECTORY" || refuse "working-directory must be a path inside the repository, or '.'."
+            echo "directory=app/$WORKING_DIRECTORY" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Only pyproject.toml, as it is in the pull request's base and as the change leaves it (the merge commit; the same
+      # commit twice on a push, where everything runs).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          path: base
+          sparse-checkout: pyproject.toml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          path: head
+          sparse-checkout: pyproject.toml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      # The commit fleet's files come from: this workflow's own (job.workflow_sha, which the caller pins) or fleet-ref.
+      - name: Check fleet's commit
+        env:
+          FLEET_REF_INPUT: ${{ inputs.fleet-ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: '[ -n "$FLEET_REF_INPUT" ] || [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::job.workflow_sha is ''${WORKFLOW_SHA:0:40}'', not a commit: this runner doesn''t report the commit of the workflow it runs. Update the runner, or pass fleet-ref."; exit 1; }; echo "fleet at ${FLEET_REF_INPUT:-$WORKFLOW_SHA}"'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          repository: AnthonyPluth/fleet
+          ref: ${{ inputs.fleet-ref || job.workflow_sha }}
+          path: .fleet
+          sparse-checkout: |
+            fleet_tools
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: List the changed files
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          FILES: ${{ runner.temp }}/changed.tsv
+        run: |
+          gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | [.status, .filename, (.previous_filename // "")] | @tsv' > "$FILES"
+      - name: Which jobs the change needs
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          FILES: ${{ runner.temp }}/changed.tsv
+          DIR: ${{ inputs.working-directory }}
+          SQLITE_SHARDS: ${{ inputs.sqlite-shards }}
+          POSTGRES_SHARDS: ${{ inputs.postgres-shards }}
+          SEMGREP_RULES: ${{ inputs.semgrep-rules }}
+        run: |
+          args=(--event "$EVENT" --files "$FILES" --base "$PWD/base/$DIR" --head "$PWD/head/$DIR")
+          args+=(--sqlite-shards "$SQLITE_SHARDS" --postgres-shards "$POSTGRES_SHARDS" --web-shards 0)
+          if [ -n "${SEMGREP_RULES//[[:space:]]/}" ]; then args+=(--semgrep-rules); fi
+          cd .fleet || exit 1
+          python3 -E -s -m fleet_tools.cli ci-changes decide "${args[@]}"
+
+  # The checks of the Python code that need its dependencies and no database, each even after another failed.
+  lint:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'lint')
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ needs.changes.outputs.directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+      - name: Set up Python and Poetry
+        id: setup
+        uses: $/.github/actions/setup-python-poetry
+        with:
+          python-version: ${{ inputs.python-version }}
+          directory: ${{ needs.changes.outputs.directory }}
+      # An accepted finding is ignored only while poetry.lock holds the version it was accepted for, so the exception ends
+      # by itself with the package's next release.
+      - name: Check dependencies for known vulnerabilities (pip-audit)
+        env:
+          AUDIT_IGNORE: ${{ inputs.audit-ignore }}
+        run: |
+          ignored=()
+          while read -r id package version; do
+            [ -n "$id" ] || continue
+            locked=$(awk -v name="name = \"$package\"" '$0 == name { getline; print }' poetry.lock)
+            if grep -qxF -- "version = \"$version\"" <<< "$locked"; then
+              ignored+=(--ignore-vuln "$id")
+            else
+              echo "::notice::The exception for $id has ended: poetry.lock doesn't have $package $version any more. Remove its line from audit-ignore."
+            fi
+          done <<< "$AUDIT_IGNORE"
+          poetry run pip-audit "${ignored[@]}"
+      - name: Lint (ruff)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: poetry run ruff check .
+      - name: Type-check (mypy)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: poetry run mypy
+      - name: Check import boundaries (import-linter)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: poetry run lint-imports
+
+  # The tests on SQLite, each shard on a runner of its own (.github/scripts/app-ci-shard.sh). Every runner finds the tests
+  # and works out the same split by itself, and saves which tests it found and chose for `coverage` to prove.
+  sqlite:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'sqlite')
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false         # one shard failing still shows what the others find
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.sqlite) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+      - name: Check fleet's commit
+        env:
+          FLEET_REF_INPUT: ${{ inputs.fleet-ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: '[ -n "$FLEET_REF_INPUT" ] || [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::job.workflow_sha is ''${WORKFLOW_SHA:0:40}'', not a commit: this runner doesn''t report the commit of the workflow it runs. Update the runner, or pass fleet-ref."; exit 1; }; echo "fleet at ${FLEET_REF_INPUT:-$WORKFLOW_SHA}"'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          repository: AnthonyPluth/fleet
+          ref: ${{ inputs.fleet-ref || job.workflow_sha }}
+          path: .fleet
+          sparse-checkout: |
+            fleet_tools
+            .github/scripts
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Install the system packages
+        if: inputs.apt-packages != ''
+        uses: $/.github/actions/apt-packages
+        with:
+          packages: ${{ inputs.apt-packages }}
+          recommends: "false"
+      - name: Set up Python and Poetry
+        uses: $/.github/actions/setup-python-poetry
+        with:
+          python-version: ${{ inputs.python-version }}
+          directory: ${{ needs.changes.outputs.directory }}
+      - name: Run this shard's tests
+        env:
+          APP: ${{ needs.changes.outputs.directory }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ inputs.sqlite-shards }}
+          SPLIT_FROM: ${{ inputs.split-classes-from }}
+          WEIGHTS: ${{ inputs.test-weights }}
+          MEASURE: ${{ inputs.coverage-from == 'sqlite' }}
+          TIMINGS: ${{ inputs.timings }}
+          OUT: ${{ runner.temp }}/shard
+          TMPDIR: /dev/shm         # the tests' folders and SQLite databases live in RAM
+        run: .fleet/.github/scripts/app-ci-shard.sh
+      - name: Save the ids the shard found and chose
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: shard-ids-sqlite-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard/ids
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+      - name: Save the shard's coverage data
+        if: inputs.coverage-from == 'sqlite' && !inputs.timings
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: coverage-data-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard/coverage
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+      - name: Save the shard's test results
+        if: ${{ !cancelled() && inputs.codecov && inputs.coverage-from == 'sqlite' && !inputs.timings }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: junit-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard/junit
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: ignore
+      - name: Save the shard's timings
+        if: ${{ !cancelled() && inputs.timings }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: timings-sqlite-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard/timings
+          retention-days: 7
+          compression-level: 1
+          if-no-files-found: error
+
+  # The same tests on Postgres, each shard with a throwaway server of its own.
+  postgres:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'postgres')
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.postgres) }}
+    env:
+      PG_NAME: fleet-test-pg-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+      - name: Check fleet's commit
+        env:
+          FLEET_REF_INPUT: ${{ inputs.fleet-ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: '[ -n "$FLEET_REF_INPUT" ] || [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::job.workflow_sha is ''${WORKFLOW_SHA:0:40}'', not a commit: this runner doesn''t report the commit of the workflow it runs. Update the runner, or pass fleet-ref."; exit 1; }; echo "fleet at ${FLEET_REF_INPUT:-$WORKFLOW_SHA}"'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          repository: AnthonyPluth/fleet
+          ref: ${{ inputs.fleet-ref || job.workflow_sha }}
+          path: .fleet
+          sparse-checkout: |
+            fleet_tools
+            .github/scripts
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      # Not a service container, which can't take server settings. The data is in memory and nothing is flushed to disk
+      # (fsync, synchronous_commit and full_page_writes off): a crash loses the database, which is fine for one that lives
+      # for one test run, and never for a real one. max_connections follows the number of test processes, and the app's
+      # own settings come last, where the server lets them win. The image comes through Google's mirror of Docker Hub:
+      # GitHub's runners share addresses, so Docker Hub's limit on anonymous pulls fails jobs before a test runs. PGDATA is
+      # a directory of the tmpfs, not its top, because Postgres 18's image keeps its data elsewhere than 16's.
+      #
+      # It starts in the background (pulling the image is the slow part) while the dependencies install. The container is
+      # named for this run, attempt and shard, and Docker picks its port, so runs that share a self-hosted machine never
+      # meet. A job that died can't clean up after itself, so each start also removes the ones more than an hour old, which
+      # is longer than this job may take.
+      - name: Start Postgres in the background
+        env:
+          POSTGRES: ${{ inputs.postgres }}
+          POSTGRES_OPTIONS: ${{ inputs.postgres-options }}
+        run: |
+          cutoff=$(date -d '1 hour ago' +%s)
+          for old in $(docker ps -aq --filter label=fleet-test-pg 2> /dev/null); do
+            created=$(docker inspect -f '{{.Created}}' "$old" 2> /dev/null || true)
+            if [ -n "$created" ] && [ "$(date -d "$created" +%s)" -lt "$cutoff" ]; then docker rm -fv "$old" > /dev/null 2>&1 || true; fi
+          done
+          cd .fleet || exit 1
+          processes=$(python3 -E -s -m fleet_tools.cli shard-tests jobs)
+          settings=(-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c shared_buffers=512MB -c "max_connections=$((processes * 30 + 100))")
+          while IFS= read -r option; do
+            if [ -n "$option" ]; then settings+=(-c "$option"); fi
+          done <<< "$POSTGRES_OPTIONS"
+          setsid docker run -d --name "$PG_NAME" --label fleet-test-pg --shm-size=1g -p 127.0.0.1::5432 \
+            -e PGDATA=/var/lib/postgresql/pgdata --tmpfs /var/lib/postgresql \
+            -e POSTGRES_USER=fleet -e POSTGRES_PASSWORD=fleet -e POSTGRES_DB=fleet \
+            "mirror.gcr.io/library/postgres:$POSTGRES" "${settings[@]}" > "$RUNNER_TEMP/postgres-start.log" 2>&1 < /dev/null &
+      - name: Install the system packages
+        if: inputs.apt-packages != ''
+        uses: $/.github/actions/apt-packages
+        with:
+          packages: ${{ inputs.apt-packages }}
+          recommends: "false"
+      - name: Set up Python and Poetry
+        uses: $/.github/actions/setup-python-poetry
+        with:
+          python-version: ${{ inputs.python-version }}
+          directory: ${{ needs.changes.outputs.directory }}
+      - name: Wait for Postgres
+        id: postgres
+        run: |
+          for _ in $(seq 1 240); do
+            port=$(docker port "$PG_NAME" 5432/tcp 2> /dev/null | head -n 1 | sed 's/.*://' || true)
+            if [ -n "$port" ] && docker exec "$PG_NAME" pg_isready -h 127.0.0.1 -p 5432 -U fleet -d fleet > /dev/null 2>&1; then
+              echo "url=postgresql://fleet:fleet@127.0.0.1:$port/fleet" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if grep -q '^docker: ' "$RUNNER_TEMP/postgres-start.log" 2> /dev/null || [ "$(docker inspect -f '{{.State.Status}}' "$PG_NAME" 2> /dev/null || true)" = exited ]; then break; fi
+            sleep 0.5
+          done
+          cat "$RUNNER_TEMP/postgres-start.log" || true
+          docker logs "$PG_NAME" || true
+          echo "::error::Postgres didn't start, never published its port or never became ready. Its log is above."
+          exit 1
+      - name: Run this shard's tests
+        env:
+          VARIABLE: ${{ inputs.database-url-variable }}
+          URL: ${{ steps.postgres.outputs.url }}
+          APP: ${{ needs.changes.outputs.directory }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ inputs.postgres-shards }}
+          SPLIT_FROM: ${{ inputs.split-classes-from }}
+          WEIGHTS: ${{ inputs.test-weights }}
+          MEASURE: ${{ inputs.coverage-from == 'postgres' }}
+          TIMINGS: ${{ inputs.timings }}
+          OUT: ${{ runner.temp }}/shard
+          TMPDIR: /dev/shm         # the tests' folders and SQLite databases live in RAM
+        run: |
+          export "$VARIABLE=$URL"
+          .fleet/.github/scripts/app-ci-shard.sh
+      - name: Save the ids the shard found and chose
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: shard-ids-postgres-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard/ids
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+      - name: Save the shard's coverage data
+        if: inputs.coverage-from == 'postgres' && !inputs.timings
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: coverage-data-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard/coverage
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+      - name: Save the shard's test results
+        if: ${{ !cancelled() && inputs.codecov && inputs.coverage-from == 'postgres' && !inputs.timings }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: junit-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard/junit
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: ignore
+      - name: Save the shard's timings
+        if: ${{ !cancelled() && inputs.timings }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: timings-postgres-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard/timings
+          retention-days: 7
+          compression-level: 1
+          if-no-files-found: error
+      - name: Stop Postgres
+        if: always()
+        run: docker rm -fv "$PG_NAME" || true
+
+  # First the proof, for each database, that its shards found the same tests and between them chose each exactly once.
+  # Then the coverage of all the shards that measured it: the report in the run's summary, and the app's floors. With
+  # `timings`, where the time went instead, and the weights file to commit from it.
+  coverage:
+    needs: [changes, sqlite, postgres]
+    if: ${{ !cancelled() && contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'coverage') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+      - name: Check fleet's commit
+        env:
+          FLEET_REF_INPUT: ${{ inputs.fleet-ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: '[ -n "$FLEET_REF_INPUT" ] || [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::job.workflow_sha is ''${WORKFLOW_SHA:0:40}'', not a commit: this runner doesn''t report the commit of the workflow it runs. Update the runner, or pass fleet-ref."; exit 1; }; echo "fleet at ${FLEET_REF_INPUT:-$WORKFLOW_SHA}"'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          repository: AnthonyPluth/fleet
+          ref: ${{ inputs.fleet-ref || job.workflow_sha }}
+          path: .fleet
+          sparse-checkout: |
+            fleet_tools
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Fetch the ids the SQLite shards found and chose
+        if: inputs.sqlite-shards > 0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
+        with:
+          pattern: shard-ids-sqlite-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/shard-ids/sqlite
+      - name: Fetch the ids the Postgres shards found and chose
+        if: inputs.postgres-shards > 0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
+        with:
+          pattern: shard-ids-postgres-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/shard-ids/postgres
+      - name: Check that each database's shards chose every test exactly once
+        env:
+          IDS: ${{ runner.temp }}/shard-ids
+          SQLITE_SHARDS: ${{ inputs.sqlite-shards }}
+          POSTGRES_SHARDS: ${{ inputs.postgres-shards }}
+        run: |
+          cd .fleet || exit 1
+          status=0
+          prove() {
+            [ "$2" != 0 ] || return 0
+            echo "$1, $2 shard(s):"
+            python3 -E -s -m fleet_tools.cli shard-tests covered "$IDS/$1" --total "$2" || status=1
+          }
+          prove sqlite "$SQLITE_SHARDS"
+          prove postgres "$POSTGRES_SHARDS"
+          exit "$status"
+      - name: Set up Python and Poetry
+        if: inputs.coverage-from != '' && !inputs.timings
+        uses: $/.github/actions/setup-python-poetry
+        with:
+          python-version: ${{ inputs.python-version }}
+          directory: ${{ needs.changes.outputs.directory }}
+      - name: Fetch the shards' coverage data
+        if: inputs.coverage-from != '' && !inputs.timings
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
+        with:
+          pattern: coverage-data-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/coverage-data
+      - name: Combine the shards' coverage
+        if: inputs.coverage-from != '' && !inputs.timings
+        working-directory: ${{ needs.changes.outputs.directory }}
+        run: |
+          .venv/bin/python3 -m coverage combine --rcfile pyproject.toml "$RUNNER_TEMP"/coverage-data/shard-*
+          .venv/bin/python3 -m coverage report --rcfile pyproject.toml --format=markdown >> "$GITHUB_STEP_SUMMARY"
+          .venv/bin/python3 -m coverage xml --rcfile pyproject.toml -q -o "$RUNNER_TEMP/coverage.xml"
+          .venv/bin/python3 -m coverage json --rcfile pyproject.toml -q -o "$RUNNER_TEMP/coverage.json"
+      - name: Check the coverage floors
+        if: inputs.coverage-from != '' && inputs.coverage-floor && !inputs.timings
+        env:
+          APP: ${{ needs.changes.outputs.directory }}
+        run: |
+          root=$(cd "$APP" && pwd)
+          cd .fleet || exit 1
+          python3 -E -s -m fleet_tools.cli coverage-floor "$RUNNER_TEMP/coverage.json" --root "$root"
+      - name: Save the report for Codecov
+        if: inputs.codecov && !inputs.timings
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: coverage-xml
+          path: ${{ runner.temp }}/coverage.xml
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+      - name: Fetch the SQLite shards' timings
+        if: inputs.timings && inputs.sqlite-shards > 0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
+        with:
+          pattern: timings-sqlite-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/timings/sqlite
+      - name: Fetch the Postgres shards' timings
+        if: inputs.timings && inputs.postgres-shards > 0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
+        with:
+          pattern: timings-postgres-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/timings/postgres
+      # The weights come from the Postgres shards where there are any, the slower ones and the ones an app has more of.
+      - name: Where the time goes
+        if: inputs.timings
+        env:
+          TIMINGS: ${{ runner.temp }}/timings
+          WEIGHTS: ${{ runner.temp }}/test_weights.json
+        run: |
+          cd .fleet || exit 1
+          measured=$TIMINGS
+          for database in sqlite postgres; do
+            [ -d "$TIMINGS/$database" ] || continue
+            measured="$TIMINGS/$database"
+            {
+              printf '### The tests on %s\n\n```\n' "$database"
+              python3 -E -s -m fleet_tools.cli test-timings "$measured"
+              printf '```\n'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          python3 -E -s -m fleet_tools.cli shard-tests weights "$measured" --to "$WEIGHTS"
+      - name: Keep the weights file
+        if: inputs.timings
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: test-weights
+          path: ${{ runner.temp }}/test_weights.json
+          retention-days: 7
+          if-no-files-found: error
+
+  # The reports go to Codecov, whether the tests passed or not. `result` doesn't wait for this job, it can't fail the run,
+  # and an upload that hangs is stopped, so a Codecov outage never holds up a release for more than five minutes.
+  codecov:
+    needs: [changes, sqlite, postgres, coverage]
+    if: ${{ !cancelled() && inputs.codecov && !inputs.timings && contains(fromJSON(needs.changes.outputs.jobs || '[]'), inputs.coverage-from) }}
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      # At the root, unlike in the other jobs: Codecov matches the report's paths to the files git lists here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the shards' test results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
+        with:
+          pattern: junit-*
+          merge-multiple: true
+          path: junit
+      - name: Upload the test results
+        timeout-minutes: 2
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32   # v7.2.0
+        with:
+          report_type: test_results
+          files: junit/*.xml
+          flags: backend
+          disable_search: true
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false
+      - name: Fetch the combined coverage report
+        if: ${{ !cancelled() && needs.coverage.result == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
+        with:
+          name: coverage-xml
+      - name: Upload the coverage
+        if: ${{ !cancelled() && needs.coverage.result == 'success' }}
+        timeout-minutes: 2
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32   # v7.2.0
+        with:
+          files: coverage.xml
+          flags: backend
+          disable_search: true
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false
+
+  # What any change can make stale, so every change runs it: the files the app generates from its routes, web app, tests
+  # and docs, and the check for comments, whose paths reach into both halves. That one parses the app's code, so it comes
+  # after the setup, whose Python is then the `python3` here.
+  generated:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'generated')
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+      - name: Check fleet's commit
+        env:
+          FLEET_REF_INPUT: ${{ inputs.fleet-ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: '[ -n "$FLEET_REF_INPUT" ] || [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::job.workflow_sha is ''${WORKFLOW_SHA:0:40}'', not a commit: this runner doesn''t report the commit of the workflow it runs. Update the runner, or pass fleet-ref."; exit 1; }; echo "fleet at ${FLEET_REF_INPUT:-$WORKFLOW_SHA}"'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          repository: AnthonyPluth/fleet
+          ref: ${{ inputs.fleet-ref || job.workflow_sha }}
+          path: .fleet
+          sparse-checkout: |
+            fleet_tools
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Set up Python and Poetry
+        id: setup
+        uses: $/.github/actions/setup-python-poetry
+        with:
+          python-version: ${{ inputs.python-version }}
+          directory: ${{ needs.changes.outputs.directory }}
+      - name: The feature map is up to date (make feature-map-check)
+        working-directory: ${{ needs.changes.outputs.directory }}
+        run: make feature-map-check
+      - name: The API contract is up to date (make api-contract-check)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        working-directory: ${{ needs.changes.outputs.directory }}
+        run: make api-contract-check
+      - name: No comments or docstrings (fleet no-comments)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          APP: ${{ needs.changes.outputs.directory }}
+        run: |
+          root=$(cd "$APP" && pwd)
+          cd .fleet || exit 1
+          python3 -E -s -m fleet_tools.cli no-comments --root "$root"
+
+  # The test modules that read documentation, on a change to documentation alone, where the jobs above don't run.
+  docs-tests:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'docs-tests')
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+      - name: Check fleet's commit
+        env:
+          FLEET_REF_INPUT: ${{ inputs.fleet-ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: '[ -n "$FLEET_REF_INPUT" ] || [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::job.workflow_sha is ''${WORKFLOW_SHA:0:40}'', not a commit: this runner doesn''t report the commit of the workflow it runs. Update the runner, or pass fleet-ref."; exit 1; }; echo "fleet at ${FLEET_REF_INPUT:-$WORKFLOW_SHA}"'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          repository: AnthonyPluth/fleet
+          ref: ${{ inputs.fleet-ref || job.workflow_sha }}
+          path: .fleet
+          sparse-checkout: |
+            fleet_tools
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Install the system packages
+        if: inputs.apt-packages != ''
+        uses: $/.github/actions/apt-packages
+        with:
+          packages: ${{ inputs.apt-packages }}
+          recommends: "false"
+      - name: Set up Python and Poetry
+        uses: $/.github/actions/setup-python-poetry
+        with:
+          python-version: ${{ inputs.python-version }}
+          directory: ${{ needs.changes.outputs.directory }}
+      - name: The tests that read documentation
+        env:
+          APP: ${{ needs.changes.outputs.directory }}
+          TMPDIR: /dev/shm
+        run: |
+          root=$(cd "$APP" && pwd)
+          cd .fleet || exit 1
+          found=$(python3 -E -s -m fleet_tools.cli ci-changes docs-tests --root "$root")
+          echo "$found"
+          read -ra modules <<< "$found"
+          cd "$root" || exit 1
+          .venv/bin/python3 -m unittest "${modules[@]}"
+
+  # The app's own Semgrep rules, their examples first, failing on any finding whatever the change touches. The registry's
+  # packs are security.yml's.
+  semgrep-rules:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'semgrep-rules')
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+      - name: Check fleet's commit
+        env:
+          FLEET_REF_INPUT: ${{ inputs.fleet-ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: '[ -n "$FLEET_REF_INPUT" ] || [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::job.workflow_sha is ''${WORKFLOW_SHA:0:40}'', not a commit: this runner doesn''t report the commit of the workflow it runs. Update the runner, or pass fleet-ref."; exit 1; }; echo "fleet at ${FLEET_REF_INPUT:-$WORKFLOW_SHA}"'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          repository: AnthonyPluth/fleet
+          ref: ${{ inputs.fleet-ref || job.workflow_sha }}
+          path: .fleet
+          sparse-checkout: |
+            .github/scripts
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: The app's own Semgrep rules
+        env:
+          ROOT: ${{ needs.changes.outputs.directory }}
+          SEMGREP_PATHS: ${{ inputs.semgrep-rules }}
+          SARIF_UPLOAD: "false"
+          REGISTRY_PACKS: "false"
+          SEMGREP: pipx run semgrep==1.146.0
+        run: .fleet/.github/scripts/security-semgrep.sh
+
+  # Whether every job the change needs passed, and no other failed. It runs whatever became of them, and needs every job but
+  # `codecov`: a new job goes on this list and on `fleet ci-changes`'s.
+  result:
+    needs: [changes, lint, sqlite, postgres, coverage, generated, docs-tests, semgrep-rules]
+    if: always()
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      ok: ${{ steps.verdict.outputs.ok }}
+    steps:
+      - name: Check fleet's commit
+        env:
+          FLEET_REF_INPUT: ${{ inputs.fleet-ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: '[ -n "$FLEET_REF_INPUT" ] || [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::job.workflow_sha is ''${WORKFLOW_SHA:0:40}'', not a commit: this runner doesn''t report the commit of the workflow it runs. Update the runner, or pass fleet-ref."; exit 1; }; echo "fleet at ${FLEET_REF_INPUT:-$WORKFLOW_SHA}"'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          repository: AnthonyPluth/fleet
+          ref: ${{ inputs.fleet-ref || job.workflow_sha }}
+          path: .fleet
+          sparse-checkout: |
+            fleet_tools
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Every job the change needs passed
+        id: verdict
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          cd .fleet || exit 1
+          python3 -E -s -m fleet_tools.cli ci-changes verdict

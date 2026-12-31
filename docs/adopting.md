@@ -7,7 +7,7 @@ The snippets name the release as `vX.Y.Z`: every merge to fleet's `main` is a re
 ## Adopting, step by step
 
 1. **Pick a release** and pin every fleet workflow at its commit, with the tag in the comment (`uses: AnthonyPluth/fleet/.github/workflows/<name>.yml@<commit>   # vX.Y.Z`). All the pins move together: `sync.yml` fails when they disagree.
-2. **Write the callers** you want, one file each in `.github/workflows/`, from the sections below: [Security scans](#security-scans), [Deep-scan reminder](#deep-scan-reminder), [Agent review](#agent-review), [Review mining](#review-mining) and [its tasks caller](#ticked-rows-become-agent-tasks), [Agent tasks](#agent-tasks), [Merge gate](#merge-gate) and [its threads caller](#open-review-threads), [Checks](#checks), [Content sync](#content-sync-two-pins-two-bots), [Verify](#verify-control-smoke-verify-flows), [Docs](#docs), [Screenshot diff](#screenshot-diff), [Cancel runs on close](#cancel-runs-on-close), [Docker image](#docker-image) and [Tidy releases](#tidy-releases). A caller passes each secret by name (`secrets: inherit` would hand over every secret the repository has) and grants exactly the permissions its section lists.
+2. **Write the callers** you want, one file each in `.github/workflows/`, from the sections below: [Security scans](#security-scans), [Deep-scan reminder](#deep-scan-reminder), [Agent review](#agent-review), [Review mining](#review-mining) and [its tasks caller](#ticked-rows-become-agent-tasks), [Agent tasks](#agent-tasks), [Merge gate](#merge-gate) and [its threads caller](#open-review-threads), [Checks](#checks), [Content sync](#content-sync-two-pins-two-bots), [Verify](#verify-control-smoke-verify-flows), [Docs](#docs), [Screenshot diff](#screenshot-diff), [Cancel runs on close](#cancel-runs-on-close), [App checks](#app-checks), [Docker image](#docker-image) and [Tidy releases](#tidy-releases). A caller passes each secret by name (`secrets: inherit` would hand over every secret the repository has) and grants exactly the permissions its section lists.
 3. **Set `[tool.fleet]`** in `pyproject.toml` ([`[tool.fleet]`](#toolfleet)), key by key: a check runs only where its key is set. Add `[tool.fleet.verification]` (with `guides` once the app has [verification guides](#verification-guides)) when the pull requests carry a [verification record](#verification-records).
 4. **Sync fleet's content** once by hand, from fleet at the pins' commit: `fleet sync` writes the `AGENTS.md` and `CLAUDE.md` blocks, the vendored `.claude/` files, the shim `tools/fleet`, the pull request and issue templates in `.github/` (replacing the app's own) and `.fleet/version` (the release on line 1, and on line 2 the commit the pins name, which `tools/fleet` runs fleet at, so a moved tag can't change what runs). Put the empty markers in `AGENTS.md` first ([AGENTS.md and CLAUDE.md blocks](#agentsmd-and-claudemd-blocks)); from then on `sync.yml` opens the sync pull requests.
 
@@ -446,7 +446,7 @@ cd .fleet
 | `weights TIMINGS_DIR --to FILE` | Writes the weights file, each class's seconds, from the files `TimingResult` wrote (below). With no timings there, it fails and leaves FILE as it was. |
 | `jobs` | Prints how many test processes suit the machine: its CPUs, but at least 4 and at most 16. |
 
-- **`run` and `check` import the app's tests, so they need the app's own Python**, the one its dependencies and unittest-parallel are installed in, and a checkout of fleet to run from. `tools/fleet` runs in an environment of its own, which has neither, and there both fail and say so. The other three run on any Python.
+- **`run` and `check` import the app's tests, so they need the app's own Python**, the one its dependencies and unittest-parallel are installed in, and a checkout of fleet to run from. `tools/fleet` runs in an environment of its own, which has neither, and there both fail and say so ([a target for `check`](#checking-the-split-before-a-push)). The other three run on any Python.
 - **`--root` is where everything relative is read from.** The command changes to it and puts it first on `sys.path`, so `--weights`, `--ids-dir`, `JUNIT_DIR`, `TIMINGS_DIR` and unittest-parallel's own paths are relative to the app, not to where the command was started.
 - **Weights are optional.** Without `--weights`, or for a class the file lacks, a class counts by its number of tests. A file that isn't there is only mentioned; one that can't be read fails the run.
 - **`--split-from N`** deals a class of N tests or more test by test, for a suite whose largest class is longer than a shard should be. The tests of one class that land in a shard run as one suite, so `setUpClass` runs once in each shard that has any. The default, 0, never splits a class.
@@ -459,6 +459,19 @@ Two result classes for unittest-parallel's `--result` come with it. Both also pr
 | `fleet_tools.test_results.TimingResult` | Each test's seconds as JSON in `$TIMINGS_DIR`, for `fleet test-timings` and `fleet shard-tests weights`. An app whose `tests/shared.py` has `PHASES` (seconds by name) and `ENDED` (a list holding one count) gets its database time in there too; without them those parts are empty. |
 
 Without the variable that names its directory, each writes nothing.
+
+#### Checking the split before a push
+
+[`app-ci.yml`](#app-checks) runs the shards, and its `coverage` job proves the split from the tests they found, so an app needs no target for `run` and may do without one for `check`. One that wants the proof in `make check` lays fleet, at the commit in `.fleet/version`, over Poetry's environment with `uv run`:
+
+```make
+shard-check:
+	PATH="$$HOME/.local/bin:$$PATH" uv run --no-project --python "$$(poetry env info --executable)" \
+	  --with "fleet @ git+https://github.com/AnthonyPluth/fleet@$$(sed -n 2p .fleet/version)" \
+	  python3 -E -s -m fleet_tools.cli shard-tests check --root . --weights tools/test_weights.json
+```
+
+`uv run --with` makes a throwaway environment that sees both fleet and the app's packages and changes neither. `uv` is the one `tools/fleet` installs. Add `--split-from` where the workflow's `split-classes-from` is set. It runs no test: Waypoint's suite takes 9 seconds.
 
 ## `[tool.fleet]`
 
@@ -544,7 +557,7 @@ It is opt-in, because an app whose file is over 32768 today would otherwise fail
 
 ### What a change runs
 
-`fleet ci-changes` decides which jobs of the shared app workflow (`app-ci.yml`, in a later release) a pull request needs, and afterwards whether each of them passed. Until an app calls that workflow, setting the table changes nothing. Runway's, as an example:
+`fleet ci-changes` decides which jobs of [`app-ci.yml`](#app-checks) a pull request needs, and afterwards whether each of them passed. Until an app calls that workflow, setting the table changes nothing. Runway's, as an example:
 
 ```toml
 [tool.fleet.ci]
@@ -1190,6 +1203,97 @@ jobs:
 | `groups` | required | A JSON array of group patterns; `{0}` is the pull request's number, and a pattern without it is a prefix the number is appended to |
 | `runs-on` | `"ubuntu-latest"` | The runner, as JSON |
 | `fleet-ref` | the workflow's own commit | Kept for the convention (fleet's self-test only) |
+
+## App checks
+
+`.github/workflows/app-ci.yml` (`workflow_call`) runs an app's own checks on every pull request and push: its Python tests on SQLite, on Postgres or on both, split over runners, with the proof that every test ran once and the coverage floor; pip-audit, ruff, mypy and import-linter; its generated files; and its own Semgrep rules. The web app's jobs come in a later release. It replaces the jobs an app writes out for these. The caller keeps the workflow name (what the merge gate lists), the triggers and the concurrency group, and calls it once per run. No app calls it yet.
+
+Waypoint's, in its "Docker image" workflow, beside the [image's two calls](#docker-image):
+
+```yaml
+jobs:
+  ci:
+    permissions:
+      contents: read
+      pull-requests: read      # the pull request's list of changed files
+    uses: AnthonyPluth/fleet/.github/workflows/app-ci.yml@<commit>   # vX.Y.Z
+    with:
+      python-version: "3.14"
+      postgres: "16"
+      postgres-shards: 6
+      coverage-from: postgres
+      codecov: true
+      timings: ${{ inputs.timings || false }}
+      runs-on: ${{ vars.RUNS_ON != '' && github.actor != 'dependabot[bot]' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') && vars.RUNS_ON || '"ubuntu-latest"' }}
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+  # build: the image's first call, as in "Docker image".
+
+  publish:
+    needs: [ci, build]
+    if: ${{ !cancelled() && needs.ci.outputs.ok == 'true' && needs.build.result == 'success' && needs.build.outputs.skip != 'true' }}
+    permissions:
+      contents: write
+      packages: write
+    uses: AnthonyPluth/fleet/.github/workflows/docker.yml@<commit>   # vX.Y.Z
+    with:
+      image: waypoint
+      publish: true
+      version: ${{ needs.build.outputs.version }}
+      new: ${{ needs.build.outputs.new }}
+      newest: ${{ needs.build.outputs.newest }}
+```
+
+**Publish on `ok`, and on nothing else of the call's.** It is `"true"` only when the job that decides what runs said so and each job it named passed. A job that was skipped, or whose runner died, doesn't fail a call by itself, and `ok` is then `"false"` or empty.
+
+| Job | Runs | Does |
+| --- | --- | --- |
+| `changes` | always | Checks the inputs, then decides which of the jobs below the change needs ([What a change runs](#what-a-change-runs)). A push, or a base without `[tool.fleet.ci]`, runs them all |
+| `lint` | backend | pip-audit, ruff, mypy and import-linter, each even after another failed |
+| `sqlite`, `postgres` | backend, one runner per shard | One shard of the tests ([Sharded tests](#sharded-tests)), class by class, on as many processes as the runner has CPUs (4 to 16), with `TMPDIR` in memory. `postgres` starts a throwaway server for each shard |
+| `coverage` | after both, when they passed | Proves for each database that its shards found the same tests and between them chose each exactly once, then combines the coverage, writes the report to the run's summary and holds it to the floors |
+| `codecov` | with `codecov`, after the tests, passed or not | Uploads the coverage and the test results. It can't fail the run and stops after 5 minutes; `ok` doesn't wait for it, but a caller's next job does, as it waits for the whole call |
+| `generated` | always | `make feature-map-check`, `make api-contract-check` and `fleet no-comments`, each even after another failed |
+| `docs-tests` | a documentation-only change, with `docs-tests` in `[tool.fleet.ci]` | The test modules that read documentation, without a Postgres |
+| `semgrep-rules` | with `semgrep-rules`, always | The app's own `.semgrep/*.yml` over those paths, their examples first; any finding fails it |
+| `result` | always | Sets `ok`, and fails naming each job that should have passed and didn't |
+
+| Input | Default | What |
+| --- | --- | --- |
+| `python-version` | required | The Python the app's image runs, in quotes |
+| `sqlite-shards`, `postgres-shards` | `0` | How many runners each database's tests are split over; 0 runs no such job |
+| `postgres` | none | The tag of the official Postgres image, required with `postgres-shards` and refused without. It comes through Google's mirror of Docker Hub, whose own limit on anonymous pulls GitHub's runners run into |
+| `postgres-options` | none | Server settings, one `name=value` per line, each matching `^[a-z_]+=[A-Za-z0-9._-]+$`. They win over the workflow's own: `fsync`, `synchronous_commit` and `full_page_writes` off, `shared_buffers` 512MB, and `max_connections` for the number of test processes |
+| `database-url-variable` | `DATABASE_URL` | Where the tests find the server: `postgresql://fleet:fleet@127.0.0.1:<port>/fleet`, whose role is a superuser and may create databases |
+| `coverage-from` | none | `sqlite` or `postgres`; none measures no coverage |
+| `coverage-floor` | `true` | Hold that coverage to `[tool.fleet.coverage]`. Without the table the job fails, so an app that has no floor yet passes `false` |
+| `split-classes-from` | `0` | Split a class of this many tests or more over the shards; 0 splits none |
+| `test-weights` | `tools/test_weights.json` | The seconds per class the shards are balanced on. An app without the file needs nothing |
+| `apt-packages` | none | Debian packages the tests need, as [`verify.yml`](#verify-control-smoke-verify-flows) takes them, without the ones apt only recommends |
+| `audit-ignore` | none | Accepted pip-audit findings, one `<id> <package> <version>` per line. Each holds only while `poetry.lock` has that version; after that the job says to remove the line, and the finding fails it again if it is still there |
+| `semgrep-rules` | none | Paths, on one line with spaces between them, for the `semgrep-rules` job. For an app whose "Security scans" doesn't fail on a finding, or that wants its own rules held on every change |
+| `codecov` | `false` | Run the `codecov` job. Needs `coverage-from`, and the secret `CODECOV_TOKEN` |
+| `timings` | `false` | For a manual run: measure each test's time instead of the coverage, print the slowest, and keep a new weights file as the artifact `test-weights` (from the Postgres shards where there are any) |
+| `working-directory` | `.` | The app's root within its checkout (fleet's self-test passes its fixture). The paths in `[tool.fleet.ci]` stay relative to the repository |
+| `runs-on` | `"ubuntu-latest"` | The runner, as JSON. One of your own needs Docker, `gh`, `pipx`, Python 3.11 or newer, and runner version 2.336.0 or newer |
+| `fleet-ref` | the workflow's own commit | The fleet ref to run the tools from (fleet's self-test only) |
+
+A wrong input fails `changes` within seconds, and the message names it; only a wrong `apt-packages` waits for the jobs that install them.
+
+What the other two pass:
+
+| | Runway | Darkroom |
+| --- | --- | --- |
+| Databases | `sqlite-shards: 1`, `postgres: "16"`, `postgres-shards: 3` | `sqlite-shards: 4`, `postgres: "17"`, `postgres-shards: 6`, `split-classes-from: 50`, `database-url-variable: TEST_DATABASE_URL` and its server settings as `postgres-options` |
+| Coverage | `coverage-from: sqlite`, `coverage-floor: false`, `codecov: true` | `coverage-from: sqlite` |
+| The rest | `audit-ignore` | `audit-ignore`, `apt-packages`, `semgrep-rules: darkroom darkroom_browser darkroom_init run.py with_secrets.py` |
+
+**What the app needs:**
+
+- In Poetry's environment: ruff, mypy, import-linter, pip-audit, unittest-parallel and coverage, with their settings in `pyproject.toml`. Set coverage's `relative_files = true`, so that Codecov can match the files.
+- The `make` targets `feature-map-check` and `api-contract-check`.
+- Tests in `tests/` that don't rely on where the checkout is: the app is in `app/` of the workspace, with fleet in `.fleet/` beside it, so no linter or test of the app's meets fleet's files.
 
 ## Docker image
 

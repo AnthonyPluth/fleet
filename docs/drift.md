@@ -48,7 +48,7 @@ Since then the owner changed the review policy for every app: Codex reviews ever
 
 ### Sharded tests (`fleet shard-tests`)
 
-Started from Waypoint's `tools/shard_tests.py`. No app calls it yet; each keeps its own until it adopts it.
+Started from Waypoint's `tools/shard_tests.py`. No app calls it yet; each keeps its own until it adopts [`app-ci.yml`](adopting.md#app-checks), which runs it.
 
 | Piece | Waypoint | Runway | Darkroom | fleet takes | Why |
 | --- | --- | --- | --- | --- | --- |
@@ -149,6 +149,26 @@ What each app runs beyond the core, as reusable workflows an app calls or doesn'
 | `tidy-releases.yml` | Image `waypoint`; `vars.RUNS_ON`; 10 minutes | Image `runway`; hosted; no timeout | Inputs `image`, `versions`, `retag`, `confirm` (the caller's `workflow_dispatch` passes them through) and `runs-on`; 10 minutes; `github.token`. The `docker-image-refs/heads/main` concurrency group stays in the caller, with its `docker.yml` | Only the image name and the runner differed |
 | `docker.yml` (build, publish, cleanup) | Image `waypoint`; start check with `WAYPOINT_ALLOW_NO_AUTH=1`; `vars.RUNS_ON` with the fallback for Dependabot and forks; 45, 30 and 10 minutes | Image `runway`; start check with `RUNWAY_ALLOW_NO_AUTH=1` and `RUNWAY_NO_SYNC=1`; hosted; no timeouts | One workflow called twice (`publish: false` beside the tests, `publish: true` after them, with the build's outputs passed back in); inputs `image`, `smoke-env`, `smoke-port`, `context`, `dockerfile`, `cleanup`, `build-timeout-minutes` and `runs-on`, and since #109 `second-image`, `second-dockerfile`, `second-smoke-command`, `second-smoke-seccomp`, `second-smoke-shm-size`, `compose-file` and `compose-env` for Darkroom (all empty by default); Waypoint's timeouts; `fleet next-version` from fleet at the pin instead of the shim and `setup-uv`; the release titled with the repository's name; `github.token`; publish refused off `main` and on any pull request event inside the workflow too | The jobs were the same but for the names and the runner. `changes`, `test`, `web` and `feature-map` stay in the apps: their paths, databases, shards and Codecov flags are each app's own. Darkroom's second image (its browser image), its sandboxed browser check and its Compose check were the #109 inputs; Darkroom has since gone to one container (Darkroom #327), which it builds and checks in its own `docker.yml` without calling fleet's, so no app passes them now |
 | `preview.yml` | — | Present: Runway's own image with its sample data behind a Cloudflare quick tunnel | Stays in Runway | Runway-specific deploy; nothing for the others to reuse yet |
+
+### App checks (`app-ci.yml`)
+
+The jobs each app writes out in its `docker.yml` or `ci.yml` to check itself, the Python ones first. No app calls it yet; each keeps its own until it adopts it ([adopting.md](adopting.md#app-checks)).
+
+| Piece | Waypoint | Runway | Darkroom | fleet takes | Why |
+| --- | --- | --- | --- | --- | --- |
+| What a change runs | Bash in the workflow, by path; skipped on a push | The same Bash with its own paths | `tools/ci_changes.py`, read from the base; documentation only, or everything | `fleet ci-changes`, with the base's settings, on every event | One list says what must run and what must have passed |
+| Databases | Postgres 16, 6 shards | SQLite; Postgres 16, 3 shards | SQLite; Postgres 17, one runner each | Both, each with its own number of shards (0 for none) | The numbers are the app's |
+| Starting Postgres | In the background while the dependencies install, on a port Docker picks, from Docker Hub | After them, on port 5432, from Google's mirror | After them, on port 5432, from Docker Hub, with eight more server settings | Waypoint's start from Runway's mirror; the app's settings in `postgres-options`, last, where they win | The fastest start, and the pull that isn't rate-limited |
+| Its role and database | `waypoint` | `runway` | `postgres` | `fleet`, a superuser | One start script; each app's tests read the URL |
+| Proof that every test ran once | For its one database | None in CI | None needed | For each database that ran | A second database's shards can miss a test too |
+| Coverage | Every shard combined; floor; Codecov | SQLite; Codecov; no floor | SQLite; floor | The shards of `coverage-from` combined; `coverage-floor` and `codecov` | The two choices are the app's |
+| Test levels | By class | By module | By class | By class | The split deals out classes |
+| A check after one that failed | Runs | Doesn't | Doesn't | Runs | One run shows everything there is to fix |
+| pip-audit exceptions | None | One, in Bash, for one locked version | The same one | `audit-ignore`, each for one locked version | It ends by itself with the package's next release |
+| `fleet no-comments` | In `feature-map`, on every change | Not configured | In `python-lint`, on a code change | In `generated`, on every change, on the app's own Python | Its paths reach into both halves, and it must parse the app's syntax |
+| Feature map and API contract | On the runner's own Python | The same | In Poetry's environment | The two `make` targets, in Poetry's environment | Darkroom's tools import the app |
+| The app's own Semgrep rules | In "Security scans" | In "Security scans" | There, and on every change in `ci.yml`, where a finding fails | An input, `semgrep-rules`, off by default | Darkroom's stay blocking whatever "Security scans" does |
+| What publishing waits for | Six jobs by name | Four jobs by name | Nothing in `ci.yml` | The output `ok` | A skipped job counts as passed in `needs`, and a dead runner's doesn't say so |
 
 ## Consumer checks and content sync (`FLEET-SYNC`)
 
