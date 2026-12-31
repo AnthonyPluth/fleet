@@ -31,6 +31,20 @@ updates:
     commit-message:
       prefix: deps
 
+  # The same fixture's web app, whose locked Vitest runs its tests
+  - package-ecosystem: npm
+    directory: /tests/fixtures/app-ci/frontend
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      fixture-web:
+        patterns: ["*"]
+    commit-message:
+      prefix: deps
+
   # Actions used by fleet's own workflows, by the reusable workflows the apps call (.github/workflows/) and by the setup
   # actions those share (.github/actions/)
   - package-ecosystem: github-actions

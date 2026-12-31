@@ -152,7 +152,7 @@ What each app runs beyond the core, as reusable workflows an app calls or doesn'
 
 ### App checks (`app-ci.yml`)
 
-The jobs each app writes out in its `docker.yml` or `ci.yml` to check itself, the Python ones first. No app calls it yet; each keeps its own until it adopts it ([adopting.md](adopting.md#app-checks)).
+The jobs each app writes out in its `docker.yml` or `ci.yml` to check itself. No app calls it yet; each keeps its own until it adopts it ([adopting.md](adopting.md#app-checks)).
 
 | Piece | Waypoint | Runway | Darkroom | fleet takes | Why |
 | --- | --- | --- | --- | --- | --- |
@@ -168,6 +168,13 @@ The jobs each app writes out in its `docker.yml` or `ci.yml` to check itself, th
 | `fleet no-comments` | In `feature-map`, on every change | Not configured | In `python-lint`, on a code change | In `generated`, on every change, on the app's own Python | Its paths reach into both halves, and it must parse the app's syntax |
 | Feature map and API contract | On the runner's own Python | The same | In Poetry's environment | The two `make` targets, in Poetry's environment | Darkroom's tools import the app |
 | The app's own Semgrep rules | In "Security scans" | In "Security scans" | There, and on every change in `ci.yml`, where a finding fails | An input, `semgrep-rules`, off by default | Darkroom's stay blocking whatever "Security scans" does |
+| Vitest on a small change | Only the tests it can affect | The same | All of them | `web-affected-tests` in `[tool.fleet.ci]`, off by default | The choice is the app's |
+| Vitest shards and thresholds | 3, with the thresholds held over the merged reports | One run, no thresholds | One run, which holds them | `web-shards`, merged even when there is one; the thresholds stay in the app's Vitest settings | One path, whatever the number |
+| A shard's failing Vitest test | Not in its log: it writes only the report to merge | In the log | In the log | In the log, beside that report | A failure has to say what failed |
+| Vitest's results for Codecov | From the merged reports, so only when every test passed | Passed or not | None | From each shard, passed or not | Codecov's test analytics are about the ones that fail |
+| Bundle sizes for Codecov | The build sends them, with the token | The same | None | Not sent | The build runs the pull request's code, and the token is for the one job that doesn't |
+| A browser for Vitest | None | None | Chromium | `web-browser`, in the jobs that run tests | A job that runs none needn't wait for it |
+| Node's version | `.nvmrc` | `.nvmrc` | `frontend/.nvmrc` | `node-version-file` | The two places differ |
 | What publishing waits for | Six jobs by name | Four jobs by name | Nothing in `ci.yml` | The output `ok` | A skipped job counts as passed in `needs`, and a dead runner's doesn't say so |
 
 ## Consumer checks and content sync (`FLEET-SYNC`)

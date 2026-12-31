@@ -3,8 +3,9 @@ name: App checks
 # An app's own checks on every pull request and push, for Runway, Waypoint and Darkroom: which of them the change needs
 # (`fleet ci-changes`), the Python tests on SQLite, on Postgres or on both, split over runners (`fleet shard-tests`),
 # the proof that every test ran once, the coverage floor, the linters, the generated files and the app's own Semgrep
-# rules. The web app's jobs come later, beside these. It publishes nothing: `contents: read` for every job, the pull
-# request's list of files for `changes`, and one optional secret, Codecov's token, for `codecov` alone.
+# rules; and for a web app in frontend/, its type check, lint and build, and its Vitest tests, split over runners too. It
+# publishes nothing: `contents: read` for every job, the pull request's list of files for `changes`, and one optional
+# secret, Codecov's token, for `codecov` alone, which runs none of the app's code.
 #
 # `ok` is the one output: "true" only when `changes` said what had to run and each of those jobs passed. Publish on it
 # and nothing else: a job of a called workflow that was skipped, or whose runner died, doesn't fail the call by itself.
@@ -67,8 +68,20 @@ on:
         description: Paths, separated by spaces, to scan with the app's own Semgrep rules (.semgrep/*.yml) on every change, failing on any finding ("darkroom run.py"); empty runs no such job.
         type: string
         default: ""
+      web-shards:
+        description: How many runners the web app's Vitest tests are split over; 0 runs no job for the web app, which is in frontend/.
+        type: number
+        default: 0
+      node-version-file:
+        description: The file naming the Node version of the web app's jobs, relative to the app ("frontend/.nvmrc").
+        type: string
+        default: .nvmrc
+      web-browser:
+        description: The Playwright browser the Vitest tests drive, "chromium", "firefox" or "webkit", at the version the web app's lockfile has; empty installs none.
+        type: string
+        default: ""
       codecov:
-        description: Send the coverage and the test results of coverage-from's tests to Codecov. Needs the CODECOV_TOKEN secret.
+        description: Send the coverage and the test results of coverage-from's tests, and of the web app's when all of them run, to Codecov. Needs the CODECOV_TOKEN secret.
         type: boolean
         default: false
       timings:
@@ -118,6 +131,8 @@ jobs:
       jobs: ${{ steps.decide.outputs.jobs }}
       sqlite: ${{ steps.decide.outputs.sqlite }}
       postgres: ${{ steps.decide.outputs.postgres }}
+      web: ${{ steps.decide.outputs.web }}
+      web-tests: ${{ steps.decide.outputs.web-tests }}
     steps:
       # Every other job waits for this one, so a mistyped input costs seconds and no job ever sees it. apt-packages is
       # checked by the action that installs them. `directory` is where the app is once it is checked out into app/.
@@ -135,6 +150,9 @@ jobs:
           TEST_WEIGHTS: ${{ inputs.test-weights }}
           AUDIT_IGNORE: ${{ inputs.audit-ignore }}
           SEMGREP_RULES: ${{ inputs.semgrep-rules }}
+          WEB_SHARDS: ${{ inputs.web-shards }}
+          NODE_VERSION_FILE: ${{ inputs.node-version-file }}
+          WEB_BROWSER: ${{ inputs.web-browser }}
           CODECOV: ${{ inputs.codecov }}
           WORKING_DIRECTORY: ${{ inputs.working-directory }}
         run: |
@@ -153,6 +171,7 @@ jobs:
           count='^(0|[1-9][0-9]?)$'
           [[ "$SQLITE_SHARDS" =~ $count ]] || refuse "sqlite-shards must be a whole number from 0 to 99."
           [[ "$POSTGRES_SHARDS" =~ $count ]] || refuse "postgres-shards must be a whole number from 0 to 99."
+          [[ "$WEB_SHARDS" =~ $count ]] || refuse "web-shards must be a whole number from 0 to 99."
           [[ "$SPLIT_CLASSES_FROM" =~ ^(0|[1-9][0-9]{0,4})$ ]] || refuse "split-classes-from must be a whole number, 0 to split no class."
           if [ "$POSTGRES_SHARDS" = 0 ]; then
             [ -z "$POSTGRES$POSTGRES_OPTIONS" ] || refuse "postgres and postgres-options need postgres-shards: with 0 of them no test runs on Postgres."
@@ -162,7 +181,7 @@ jobs:
           lines postgres-options '^[a-z_]+=[A-Za-z0-9._-]+$' "a server setting as name=value (letters, digits and '._-' in the value)" "$POSTGRES_OPTIONS"
           [[ "$DATABASE_URL_VARIABLE" =~ ^[A-Z][A-Z0-9_]*$ ]] || refuse "database-url-variable must be an environment variable's name, in capitals."
           case "$COVERAGE_FROM" in
-            "") [ "$CODECOV" != true ] || refuse "codecov needs coverage-from: without it there is no report to send." ;;
+            "") [ "$CODECOV" != true ] || [ "$WEB_SHARDS" != 0 ] || refuse "codecov needs coverage-from or web-shards: without either there is no report to send." ;;
             sqlite) [ "$SQLITE_SHARDS" != 0 ] || refuse "coverage-from is sqlite, and sqlite-shards is 0." ;;
             postgres) [ "$POSTGRES_SHARDS" != 0 ] || refuse "coverage-from is postgres, and postgres-shards is 0." ;;
             *) refuse "coverage-from must be sqlite, postgres or empty." ;;
@@ -174,6 +193,12 @@ jobs:
           for path in "${scanned[@]}"; do
             [ "$path" = . ] || inside "$path" || refuse "semgrep-rules must be paths inside the app, separated by spaces."
           done
+          inside "$NODE_VERSION_FILE" || refuse "node-version-file must be a path inside the app."
+          case "$WEB_BROWSER" in
+            "") ;;
+            chromium | firefox | webkit) [ "$WEB_SHARDS" != 0 ] || refuse "web-browser needs web-shards: with 0 of them no test drives a browser." ;;
+            *) refuse "web-browser must be chromium, firefox, webkit or empty." ;;
+          esac
           if [ "$WORKING_DIRECTORY" = . ]; then
             echo "directory=app" >> "$GITHUB_OUTPUT"
           else
@@ -228,10 +253,11 @@ jobs:
           DIR: ${{ inputs.working-directory }}
           SQLITE_SHARDS: ${{ inputs.sqlite-shards }}
           POSTGRES_SHARDS: ${{ inputs.postgres-shards }}
+          WEB_SHARDS: ${{ inputs.web-shards }}
           SEMGREP_RULES: ${{ inputs.semgrep-rules }}
         run: |
           args=(--event "$EVENT" --files "$FILES" --base "$PWD/base/$DIR" --head "$PWD/head/$DIR")
-          args+=(--sqlite-shards "$SQLITE_SHARDS" --postgres-shards "$POSTGRES_SHARDS" --web-shards 0)
+          args+=(--sqlite-shards "$SQLITE_SHARDS" --postgres-shards "$POSTGRES_SHARDS" --web-shards "$WEB_SHARDS")
           if [ -n "${SEMGREP_RULES//[[:space:]]/}" ]; then args+=(--semgrep-rules); fi
           cd .fleet || exit 1
           python3 -E -s -m fleet_tools.cli ci-changes decide "${args[@]}"
@@ -614,7 +640,7 @@ jobs:
           cd .fleet || exit 1
           python3 -E -s -m fleet_tools.cli coverage-floor "$RUNNER_TEMP/coverage.json" --root "$root"
       - name: Save the report for Codecov
-        if: inputs.codecov && !inputs.timings
+        if: inputs.codecov && inputs.coverage-from != '' && !inputs.timings
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
         with:
           name: coverage-xml
@@ -664,11 +690,163 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # The web app's own checks, each even after another failed. When a change needs only the tests it can affect, those run
+  # here too, without coverage (a share of the tests would report most of the app as untested), and the two jobs after
+  # this one don't run. The build gets no Codecov token: it runs the pull request's code.
+  web:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'web')
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ needs.changes.outputs.directory }}/frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+      - name: Set up Node, the packages and the browser
+        id: setup
+        uses: $/.github/actions/setup-node-app
+        with:
+          directory: ${{ needs.changes.outputs.directory }}/frontend
+          node-version-file: ${{ needs.changes.outputs.directory }}/${{ inputs.node-version-file }}
+          browser: ${{ needs.changes.outputs.web-tests != '"all"' && inputs.web-browser || '' }}
+      - name: Type-check (npm run check)
+        run: npm run check
+      - name: Lint (npm run lint)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: npm run lint
+      # The paths are the pull request's, so each reaches Vitest as one argument that starts with src/, never as an option.
+      - name: Only the tests the change can affect (Vitest)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && needs.changes.outputs.web-tests != '"all"' }}
+        env:
+          CHANGED: ${{ needs.changes.outputs.web-tests }}
+        run: |
+          python3 -I -c 'import json, os, sys; sys.stdout.write("".join(path + "\0" for path in json.loads(os.environ["CHANGED"])))' > "$RUNNER_TEMP/changed-web-files"
+          mapfile -d '' -t changed < "$RUNNER_TEMP/changed-web-files"
+          if [ "${#changed[@]}" -eq 0 ]; then echo "No file under frontend/src/ changed, so no test can be affected."; exit 0; fi
+          for path in "${changed[@]}"; do
+            [[ "$path" == src/* ]] || { echo "::error::A changed path isn't under frontend/src/, so which tests it can affect isn't known."; exit 1; }
+          done
+          npx vitest related --run --passWithNoTests "${changed[@]}"
+      - name: Build (npm run build)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: npm run build
+
+  # All the web app's tests, each shard on a runner of its own. A shard measures only its share of the app, so it drops the
+  # four thresholds, and `web-coverage` holds them over the merged reports. The default reporter is there to print what
+  # failed: the blob, which is what gets merged, prints nothing.
+  web-test:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'web-test')
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.web) }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ needs.changes.outputs.directory }}/frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+      - name: Set up Node, the packages and the browser
+        uses: $/.github/actions/setup-node-app
+        with:
+          directory: ${{ needs.changes.outputs.directory }}/frontend
+          node-version-file: ${{ needs.changes.outputs.directory }}/${{ inputs.node-version-file }}
+          browser: ${{ inputs.web-browser }}
+      - name: Run this shard's tests, measuring coverage
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ inputs.web-shards }}
+          OUT: ${{ runner.temp }}/shard
+        run: |
+          npx vitest run --coverage --shard="$SHARD/$SHARDS" --reporter=default \
+            --reporter=blob --outputFile.blob="$OUT/blob/blob-$SHARD.json" --reporter=junit --outputFile.junit="$OUT/junit/shard-$SHARD.xml" \
+            --coverage.thresholds.statements=0 --coverage.thresholds.lines=0 --coverage.thresholds.functions=0 --coverage.thresholds.branches=0
+      - name: Save the shard's report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: vitest-blob-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard/blob
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+      - name: Save the shard's test results
+        if: ${{ !cancelled() && inputs.codecov && !inputs.timings }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: web-junit-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard/junit
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: ignore
+
+  # The shards' coverage as one, held to the thresholds in the web app's own settings. A report that didn't arrive would
+  # only read as untested code, or as nothing in an app without thresholds, so each shard's must be there.
+  web-coverage:
+    needs: [changes, web-test]
+    if: contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'web-coverage')
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ needs.changes.outputs.directory }}/frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+      - name: Set up Node and the packages
+        uses: $/.github/actions/setup-node-app
+        with:
+          directory: ${{ needs.changes.outputs.directory }}/frontend
+          node-version-file: ${{ needs.changes.outputs.directory }}/${{ inputs.node-version-file }}
+      - name: Fetch the shards' reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
+        with:
+          pattern: vitest-blob-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/blobs
+      - name: Merge the shards' reports and hold the coverage to the app's thresholds
+        env:
+          BLOBS: ${{ runner.temp }}/blobs
+          SHARDS: ${{ inputs.web-shards }}
+        run: |
+          for ((shard = 1; shard <= SHARDS; shard++)); do
+            [ -f "$BLOBS/blob-$shard.json" ] || { echo "::error::Shard $shard of $SHARDS left no report, so the coverage of the web app isn't known."; exit 1; }
+          done
+          npx vitest run --merge-reports="$BLOBS" --coverage
+      - name: Save the report for Codecov
+        if: inputs.codecov && !inputs.timings
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: web-coverage
+          path: ${{ needs.changes.outputs.directory }}/frontend/coverage/lcov.info
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+
   # The reports go to Codecov, whether the tests passed or not. `result` doesn't wait for this job, it can't fail the run,
   # and an upload that hangs is stopped, so a Codecov outage never holds up a release for more than five minutes.
   codecov:
-    needs: [changes, sqlite, postgres, coverage]
-    if: ${{ !cancelled() && inputs.codecov && !inputs.timings && contains(fromJSON(needs.changes.outputs.jobs || '[]'), inputs.coverage-from) }}
+    needs: [changes, sqlite, postgres, coverage, web-test, web-coverage]
+    if: ${{ !cancelled() && inputs.codecov && !inputs.timings && (contains(fromJSON(needs.changes.outputs.jobs || '[]'), inputs.coverage-from) || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'web-coverage')) }}
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 5
     continue-on-error: true
@@ -680,12 +858,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Fetch the shards' test results
+        if: contains(fromJSON(needs.changes.outputs.jobs || '[]'), inputs.coverage-from)
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
         with:
           pattern: junit-*
           merge-multiple: true
           path: junit
       - name: Upload the test results
+        if: contains(fromJSON(needs.changes.outputs.jobs || '[]'), inputs.coverage-from)
         timeout-minutes: 2
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32   # v7.2.0
         with:
@@ -696,17 +876,51 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
       - name: Fetch the combined coverage report
-        if: ${{ !cancelled() && needs.coverage.result == 'success' }}
+        if: ${{ !cancelled() && inputs.coverage-from != '' && needs.coverage.result == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
         with:
           name: coverage-xml
       - name: Upload the coverage
-        if: ${{ !cancelled() && needs.coverage.result == 'success' }}
+        if: ${{ !cancelled() && inputs.coverage-from != '' && needs.coverage.result == 'success' }}
         timeout-minutes: 2
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32   # v7.2.0
         with:
           files: coverage.xml
           flags: backend
+          disable_search: true
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false
+      - name: Fetch the web shards' test results
+        if: ${{ !cancelled() && contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'web-coverage') }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
+        with:
+          pattern: web-junit-*
+          merge-multiple: true
+          path: frontend/junit
+      - name: Upload the web app's test results
+        if: ${{ !cancelled() && contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'web-coverage') }}
+        timeout-minutes: 2
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32   # v7.2.0
+        with:
+          report_type: test_results
+          files: frontend/junit/*.xml
+          flags: frontend
+          disable_search: true
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false
+      - name: Fetch the web app's coverage report
+        if: ${{ !cancelled() && needs.web-coverage.result == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
+        with:
+          name: web-coverage
+          path: frontend/coverage
+      - name: Upload the web app's coverage
+        if: ${{ !cancelled() && needs.web-coverage.result == 'success' }}
+        timeout-minutes: 2
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32   # v7.2.0
+        with:
+          files: frontend/coverage/lcov.info
+          flags: frontend
           disable_search: true
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
@@ -853,7 +1067,7 @@ jobs:
   # Whether every job the change needs passed, and no other failed. It runs whatever became of them, and needs every job but
   # `codecov`: a new job goes on this list and on `fleet ci-changes`'s.
   result:
-    needs: [changes, lint, sqlite, postgres, coverage, generated, docs-tests, semgrep-rules]
+    needs: [changes, lint, sqlite, postgres, coverage, web, web-test, web-coverage, generated, docs-tests, semgrep-rules]
     if: always()
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 5

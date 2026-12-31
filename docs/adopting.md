@@ -1206,7 +1206,7 @@ jobs:
 
 ## App checks
 
-`.github/workflows/app-ci.yml` (`workflow_call`) runs an app's own checks on every pull request and push: its Python tests on SQLite, on Postgres or on both, split over runners, with the proof that every test ran once and the coverage floor; pip-audit, ruff, mypy and import-linter; its generated files; and its own Semgrep rules. The web app's jobs come in a later release. It replaces the jobs an app writes out for these. The caller keeps the workflow name (what the merge gate lists), the triggers and the concurrency group, and calls it once per run. No app calls it yet.
+`.github/workflows/app-ci.yml` (`workflow_call`) runs an app's own checks on every pull request and push: its Python tests on SQLite, on Postgres or on both, split over runners, with the proof that every test ran once and the coverage floor; pip-audit, ruff, mypy and import-linter; its generated files; its own Semgrep rules; and, for a web app in `frontend/`, its type check, lint and build, and its Vitest tests, split over runners too, with their coverage thresholds. It replaces the jobs an app writes out for these. The caller keeps the workflow name (what the merge gate lists), the triggers and the concurrency group, and calls it once per run. No app calls it yet.
 
 Waypoint's, in its "Docker image" workflow, beside the [image's two calls](#docker-image):
 
@@ -1222,6 +1222,7 @@ jobs:
       postgres: "16"
       postgres-shards: 6
       coverage-from: postgres
+      web-shards: 3
       codecov: true
       timings: ${{ inputs.timings || false }}
       runs-on: ${{ vars.RUNS_ON != '' && github.actor != 'dependabot[bot]' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') && vars.RUNS_ON || '"ubuntu-latest"' }}
@@ -1253,7 +1254,10 @@ jobs:
 | `lint` | backend | pip-audit, ruff, mypy and import-linter, each even after another failed |
 | `sqlite`, `postgres` | backend, one runner per shard | One shard of the tests ([Sharded tests](#sharded-tests)), class by class, on as many processes as the runner has CPUs (4 to 16), with `TMPDIR` in memory. `postgres` starts a throwaway server for each shard. A shard has 30 minutes |
 | `coverage` | after both, when they passed | Proves for each database that its shards found the same tests and between them chose each exactly once, then combines the coverage, writes the report to the run's summary and holds it to the floors |
-| `codecov` | with `codecov`, after the tests, passed or not | Uploads the coverage and the test results. It can't fail the run and stops after 5 minutes; `ok` doesn't wait for it, but a caller's next job does, as it waits for the whole call |
+| `web` | web app | The npm scripts `check`, `lint` and `build`, each even after another failed. On a change that needs only the tests it can affect ([`web-affected-tests`](#what-a-change-runs)) those run here too, without coverage, and the next two jobs don't |
+| `web-test` | web app, when all its tests run, one runner per shard | One shard of the Vitest tests, measuring coverage and holding it to nothing. A shard has 20 minutes |
+| `web-coverage` | after them, when they passed | Merges the shards' reports, which must all be there, and holds the coverage to the thresholds in the app's Vitest settings |
+| `codecov` | with `codecov`, after the tests, passed or not | Uploads the coverage and the test results, flagged `backend`, and the web app's, flagged `frontend`, when all its tests ran. It can't fail the run and stops after 5 minutes; `ok` doesn't wait for it, but a caller's next job does, as it waits for the whole call |
 | `generated` | always | `make feature-map-check`, `make api-contract-check` and `fleet no-comments`, each even after another failed |
 | `docs-tests` | a documentation-only change, with `docs-tests` in `[tool.fleet.ci]` | The test modules that read documentation, without a Postgres |
 | `semgrep-rules` | with `semgrep-rules`, always | The app's own `.semgrep/*.yml` over those paths, their examples first; any finding fails it |
@@ -1273,7 +1277,10 @@ jobs:
 | `apt-packages` | none | Debian packages the tests need, as [`verify.yml`](#verify-control-smoke-verify-flows) takes them, without the ones apt only recommends |
 | `audit-ignore` | none | Accepted pip-audit findings, one `<id> <package> <version>` per line. Each holds only while `poetry.lock` has that version; after that the job says to remove the line, and the finding fails it again if it is still there |
 | `semgrep-rules` | none | Paths, on one line with spaces between them, for the `semgrep-rules` job. For an app whose "Security scans" doesn't fail on a finding, or that wants its own rules held on every change |
-| `codecov` | `false` | Run the `codecov` job. Needs `coverage-from`, and the secret `CODECOV_TOKEN` |
+| `web-shards` | `0` | How many runners the Vitest tests are split over, at most as many as there are test files; 0 runs no job for the web app |
+| `node-version-file` | `.nvmrc` | The file naming the web jobs' Node version, relative to the app |
+| `web-browser` | none | `chromium`, `firefox` or `webkit`, for Vitest tests that drive a browser: Playwright's, at the version in the web app's lockfile, installed only in a job that runs tests. Refused without `web-shards` |
+| `codecov` | `false` | Run the `codecov` job. Needs `coverage-from` or `web-shards`, and the secret `CODECOV_TOKEN` |
 | `timings` | `false` | For a manual run: measure each test's time instead of the coverage, print the slowest, and keep a new weights file as the artifact `test-weights` (from the Postgres shards where there are any) |
 | `working-directory` | `.` | The app's root within its checkout (fleet's self-test passes its fixture). The paths in `[tool.fleet.ci]` stay relative to the repository |
 | `runs-on` | `"ubuntu-latest"` | The runner, as JSON. One of your own needs Docker, `gh`, `pipx`, Python 3.11 or newer, and runner version 2.336.0 or newer |
@@ -1287,12 +1294,15 @@ What the other two pass:
 | --- | --- | --- |
 | Databases | `sqlite-shards: 1`, `postgres: "16"`, `postgres-shards: 3` | `sqlite-shards: 4`, `postgres: "17"`, `postgres-shards: 6`, `split-classes-from: 50`, `database-url-variable: TEST_DATABASE_URL` and its server settings as `postgres-options` |
 | Coverage | `coverage-from: sqlite`, `coverage-floor: false`, `codecov: true` | `coverage-from: sqlite` |
+| Web app | `web-shards: 1` | `web-shards: 1`, `web-browser: chromium`, `node-version-file: frontend/.nvmrc` |
 | The rest | `audit-ignore` | `audit-ignore`, `apt-packages`, `semgrep-rules: darkroom darkroom_browser darkroom_init run.py with_secrets.py` |
 
 **What the app needs:**
 
 - In Poetry's environment: ruff, mypy, import-linter, pip-audit, unittest-parallel and coverage, with their settings in `pyproject.toml`. Set coverage's `relative_files = true`, so that Codecov can match the files.
 - The `make` targets `feature-map-check` and `api-contract-check`.
+- For the web app, a `package-lock.json` in `frontend/`, the npm scripts `check` (the type check alone), `lint` and `build`, and Vitest with its coverage provider. Thresholds for the whole app (`statements`, `lines`, `functions`, `branches`) are held over the merged reports; one for a single file or pattern is held by each shard too, which fails when that file's tests are in another, so an app with such a threshold passes `web-shards: 1`. With `codecov`, the coverage reporters include `lcovonly`.
+- Nothing secret in the build. It runs the pull request's code, so it gets no `CODECOV_TOKEN`, and a Vite plugin that sends the bundle's sizes to Codecov, as Runway's and Waypoint's do in their own jobs, sends nothing from here.
 - Tests in `tests/` that don't rely on where the checkout is: the app is in `app/` of the workspace, with fleet in `.fleet/` beside it, so no linter or test of the app's meets fleet's files.
 
 ## Docker image

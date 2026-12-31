@@ -798,8 +798,11 @@ jobs:
   # its own Semgrep rule. On Postgres one of its tests reads back two of the server's settings, so postgres-options must
   # reach the server and win over the workflow's own; another needs the Debian package. A file of it parses only on the
   # fixture's Python, so the check for comments must run on that one. The accepted finding names a version the lockfile
-  # doesn't have, so it must do nothing. Only fleet's documentation tests don't run here: every pull request to fleet adds
-  # a changelog fragment, which is more than documentation.
+  # doesn't have, so it must do nothing. Its web app has one test file per shard, and neither shard's coverage meets the
+  # thresholds that the two of them meet together, so web-coverage must hold them over the merged reports and the shards
+  # must not. Two things don't run here: fleet's documentation tests, since every pull request to fleet adds a changelog
+  # fragment, which is more than documentation, and only the web tests a change can affect, since the paths that
+  # `fleet ci-changes` reads are from fleet's root, where there is no frontend/.
   app-ci:
     name: App checks (fixture)
     permissions:
@@ -820,6 +823,7 @@ jobs:
       coverage-from: sqlite
       split-classes-from: 50
       semgrep-rules: fixture
+      web-shards: 2
       apt-packages: hello
       audit-ignore: |
         CVE-2000-0001 psycopg 0.0.1
