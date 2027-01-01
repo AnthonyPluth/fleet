@@ -8,7 +8,7 @@ from unittest import mock
 
 from consumers import FIXTURES, temporary, write
 
-from fleet_tools import ci_changes, cli
+from fleet_tools import caller_settings, ci_changes, cli
 
 HERE = FIXTURES / "ci-changes"
 LISTINGS: dict[str, dict[str, Any]] = json.loads((HERE / "listings.json").read_text(encoding="utf-8"))
@@ -214,6 +214,16 @@ class DecideTest(Command):
                 self.assertEqual((code, outputs), (2, {}))
                 self.assertIn("'web-allso'", err)
         self.assertEqual(self.ask([SETTINGS], settings("runway"), typed)[0], 2)
+
+    def test_ci_changes_takes_the_callers_keys(self) -> None:
+        self.assertEqual({*ci_changes.CALLERS_KEYS}, {*caller_settings.TABLES[ci_changes.TABLE]})
+        plain = self.decide([MODULE], settings("runway"))
+        for key in caller_settings.TABLES[ci_changes.TABLE]:
+            with self.subTest(key=key):
+                self.assertEqual(self.decide([MODULE], f'{settings("runway")}{key} = "x"\n'), plain)
+                code, outputs, err = self.ask([MODULE], f'{settings("runway")}{key}s = "x"\n')
+                self.assertEqual((code, outputs), (2, {}))
+                self.assertIn(f"'{key}s'", err)
 
     def test_the_pull_request_that_corrects_a_bad_setting_runs_everything(self) -> None:
         self.assertEverything(self.decide([SETTINGS], settings("runway").replace("web-also", "web-allso"), settings("runway")))

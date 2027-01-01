@@ -1,0 +1,47 @@
+name: "%%smoke-name%%"
+
+on:
+  push:
+    branches: [main]
+    paths:
+      %%smoke-paths%%
+      - ".github/workflows/smoke.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      %%smoke-paths%%
+      - ".github/workflows/smoke.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: smoke-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  smoke:
+    name: "%%smoke-name%%"
+    permissions:
+      contents: read
+    uses: AnthonyPluth/fleet/.github/workflows/verify.yml@%%pin%%
+    with:
+      make-target: "%%smoke-make-target%%"
+%%if smoke-timeout-minutes%%
+      timeout-minutes: %%smoke-timeout-minutes%%
+%%end%%
+%%if python%%
+      python-version: "%%python%%"
+%%end%%
+%%if smoke-poetry-install-args%%
+      poetry-install-args: "%%smoke-poetry-install-args%%"
+%%end%%
+%%if node-version-file%%
+      node-version-file: "%%node-version-file%%"
+%%end%%
+%%if smoke-apt-packages%%
+      apt-packages: "%%smoke-apt-packages%%"
+%%end%%
+%%if runs-on%%
+      runs-on: %%runs-on%%
+%%end%%

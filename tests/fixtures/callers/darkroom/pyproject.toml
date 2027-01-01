@@ -7,8 +7,29 @@ own = [
     "agent-review.yml",
     "cancel-on-close.yml",
     "ci.yml",
-    "control-smoke.yml",
     "docker.yml",
     "merge-gate.yml",
     "security.yml",
 ]
+
+[tool.fleet.ci]
+python = "3.15"
+node-version-file = "frontend/.nvmrc"
+docs-tests = true
+not-docs = ["docs/openapi.json", "docs/feature-map.json", "docs/screenshots/", "docs/design/web/"]
+
+[tool.fleet.image]
+name = "darkroom"
+
+[tool.fleet.smoke]
+name = "Control smoke"
+make-target = "control-smoke"
+paths = ["frontend/verify/", "tools/verify.py", "tools/control", "poetry.lock", "frontend/package-lock.json"]
+timeout-minutes = 20
+apt-packages = ["libimage-exiftool-perl", "libheif1"]
+
+[tool.fleet.screenshots]
+dir = "docs/screenshots/"
+names = "pages"
+verify = "frontend/verify/verify.mjs"
+flows = "frontend/verify/flows"

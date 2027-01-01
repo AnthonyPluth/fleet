@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from consumers import FIXTURES, RUNWAY, WAYPOINT, copy, state, temporary, write
+from test_caller_settings import required
 from test_checks_workflows import ROOT, snippets
 from test_merge_gate_threads_caller import zizmor
 
@@ -254,10 +255,9 @@ class Command(unittest.TestCase):
         before = state(root)
         self.assertEqual(run("--root", str(root))[0], 0)
         self.assertEqual(state(root), before)
-        own = config.load(root).section("workflows")["own"]
         cases: dict[str, tuple[str, Callable[[], object]]] = {
             "preview.yml": ("names a file that isn't there", lambda: (root / ".github/workflows/preview.yml").unlink()),
-            "agent-task.yml": ("starts with the generated note", lambda: write(root, "pyproject.toml", with_own([*own, "agent-task.yml"]))),
+            "agent-task.yml": ("starts with the generated note", lambda: own_too(root, "agent-task.yml")),
             "more.yaml": ("neither generated nor in [tool.fleet.workflows] `own`", lambda: write(root, ".github/workflows/more.yaml", "name: More\n")),
         }
         for name, (words, change) in cases.items():
@@ -285,8 +285,7 @@ class Command(unittest.TestCase):
 
     def test_a_file_taken_over_is_the_apps(self) -> None:
         root = copy(self, APPS[2], repository=False)
-        own = config.load(root).section("workflows")["own"]
-        write(root, "pyproject.toml", with_own([*own, "agent-task.yml"]))
+        own_too(root, "agent-task.yml")
         text = (root / TASK).read_text(encoding="utf-8").removeprefix(f"{callers.NOTE}\n").replace("opus", "sonnet")
         write(root, TASK, text)
         before = state(root)
@@ -523,7 +522,7 @@ class Templates(unittest.TestCase):
     def test_the_runner_variable_reaches_every_call_that_takes_it(self) -> None:
         documented = {match[1] for _, text in snippets() for match in re.finditer(r"^      runs-on: (.*)$", text, re.MULTILINE)}
         (expression,) = documented
-        tables = "".join(f"[tool.fleet.{caller.table}]\n" for caller in callers.CALLERS if caller.table is not None)
+        tables = "".join(f"[tool.fleet.{table}]\n{required(table)}" for table in dict.fromkeys(caller.table for caller in callers.CALLERS) if table)
         takes = 0
         with templates(self, {"made-up.yml": MADE_UP}):
             for variable in (None, "RUNS_ON", "MY_RUNNERS"):
@@ -539,6 +538,126 @@ class Templates(unittest.TestCase):
                         else:
                             self.assertNotIn("runs-on", mapping(job.get("with")))
         self.assertGreaterEqual(takes, 2)
+
+
+class SmokeDocsScreenshotsAndTidy(unittest.TestCase):
+    def generated(self, name: str, tables: str) -> dict[str, Node]:
+        root = app(self, SETTINGS + tables)
+        self.assertEqual(run("--root", str(root))[0], 0)
+        return workflow(root / callers.DIRECTORY / name)
+
+    def given(self, tree: dict[str, Node]) -> dict[str, Node]:
+        (job,) = mapping(tree["jobs"]).values()
+        return mapping(mapping(job).get("with"))
+
+    def paths(self, tree: dict[str, Node]) -> Node:
+        push, pull_request = (mapping(mapping(tree["on"])[event])["paths"] for event in ("push", "pull_request"))
+        self.assertEqual(push, pull_request)
+        return push
+
+    def test_the_smoke_run_of_each_app(self) -> None:
+        own = ".github/workflows/smoke.yml"
+        locks = ["poetry.lock", "frontend/package-lock.json", own]
+        for root, name, paths, inputs in (
+                (APPS[0], "Verify flows", ["frontend/**", "runway/domain/demo.py", "runway/verify.py", "tests/fakes/**", own],
+                 {"make-target": "verify-flows", "python-version": "3.14", "poetry-install-args": "--only main"}),
+                (APPS[1], "Control smoke", ["frontend/verify/**", "waypoint/verify.py", "tools/control", "Makefile", *locks],
+                 {"make-target": "control-smoke", "timeout-minutes": "20", "python-version": "3.14", "runs-on": callers.runner("RUNS_ON")}),
+                (APPS[2], "Control smoke", ["frontend/verify/**", "tools/verify.py", "tools/control", *locks],
+                 {"make-target": "control-smoke", "timeout-minutes": "20", "python-version": "3.15", "node-version-file": "frontend/.nvmrc",
+                  "apt-packages": "libimage-exiftool-perl libheif1"})):
+            with self.subTest(app=root.name):
+                tree = workflow(root / own)
+                (job,) = mapping(tree["jobs"]).values()
+                self.assertEqual((tree["name"], mapping(job)["name"]), (name, name))
+                self.assertEqual(self.paths(tree), paths)
+                self.assertEqual(self.given(tree), inputs)
+
+    def test_a_change_to_the_caller_runs_it(self) -> None:
+        for table in ("smoke", "docs"):
+            with self.subTest(table=table):
+                name = f"{table}.yml"
+                paths = self.paths(self.generated(name, f"[tool.fleet.{table}]\n{required(table)}"))
+                self.assertIn(f".github/workflows/{name}", paths)
+
+    def test_the_site_is_built_for_its_pages_and_the_makefile(self) -> None:
+        self.assertEqual(self.paths(self.generated("docs.yml", "[tool.fleet.docs]\n")), ["docs/**", "Makefile", ".github/workflows/docs.yml"])
+        self.assertEqual(self.paths(self.generated("docs.yml", '[tool.fleet.docs]\npaths = ["demo/", "logo.svg"]\n')),
+                         ["docs/**", "Makefile", "demo/**", "logo.svg", ".github/workflows/docs.yml"])
+
+    def test_the_site_passes_what_is_set_and_nothing_else(self) -> None:
+        self.assertNotIn("with", mapping(mapping(self.generated("docs.yml", "[tool.fleet.docs]\n")["jobs"])["docs"]))
+        for setting, inputs in (('make-target = "docs-site"', {"make-target": "docs-site"}), ('browser = "firefox"', {"browser": "firefox"}),
+                                ('[tool.fleet.ci]\nnode-version-file = "web/.nvmrc"', {"node-version-file": "web/.nvmrc"}),
+                                ('[tool.fleet.ci]\npython = "3.14"', {})):
+            with self.subTest(setting=setting):
+                given = self.given(self.generated("docs.yml", f"[tool.fleet.docs]\n{setting}\n"))
+                self.assertEqual(given, inputs)
+        root = app(self, f'{SETTINGS}[tool.fleet.docs]\nnpm-lockfiles = ["a.json", "b/c.json"]\n')
+        self.assertEqual(run("--root", str(root))[0], 0)
+        self.assertTrue(files(root)["docs.yml"].endswith("\n    with:\n      npm-lockfiles: |\n        a.json\n        b/c.json\n"))
+        root = app(self, f'{SETTINGS}runner-variable = "RUNS_ON"\n[tool.fleet.docs]\n')
+        self.assertEqual(run("--root", str(root))[0], 0)
+        self.assertEqual([*self.given(workflow(root / callers.DIRECTORY / "docs.yml"))], ["runs-on"])
+
+    def test_a_path_is_a_directory_or_a_file(self) -> None:
+        for path, written in (("frontend/", "frontend/**"), ("Makefile", "Makefile"), (".semgrep/rules/", ".semgrep/rules/**")):
+            for table in ("smoke", "docs"):
+                tree = self.generated(f"{table}.yml", f'[tool.fleet.{table}]\n{required(table, but="paths")}paths = ["{path}"]\n')
+                self.assertIn(written, self.paths(tree))
+        for path in ("frontend/*", "/x", "frontend/**"):
+            for table in ("smoke", "docs"):
+                with self.subTest(path=path, table=table):
+                    root = app(self, f'{SETTINGS}[tool.fleet.{table}]\n{required(table, but="paths")}paths = ["{path}"]\n')
+                    code, _, err = run("--root", str(root))
+                    self.assertEqual(code, 2)
+                    self.assertIn(f"[tool.fleet.{table}] paths: ", err)
+                    self.assertFalse((root / ".github").exists())
+
+    def test_every_pull_request_gets_its_screenshots_compared(self) -> None:
+        for directory in ("docs/screenshots/", "docs/screenshots"):
+            with self.subTest(directory=directory):
+                tree = self.generated("screenshot-diff.yml", f'[tool.fleet.screenshots]\ndir = "{directory}"\n')
+                self.assertEqual(tree["on"], {"pull_request": {"types": "[opened, synchronize, reopened]"}})
+                self.assertEqual(self.given(tree), {"dir": "docs/screenshots/"})
+
+    def test_tidying_waits_for_a_release(self) -> None:
+        for root in APPS:
+            with self.subTest(app=root.name):
+                tree = workflow(root / callers.DIRECTORY / "tidy-releases.yml")
+                self.assertEqual(tree["concurrency"], {"group": "docker-image-refs/heads/main", "cancel-in-progress": "false"})
+                self.assertEqual(self.given(tree)["image"], root.name)
+                self.assertEqual([*mapping(tree["on"])], ["workflow_dispatch"])
+
+    def test_a_closed_pull_requests_group_is_the_one_the_file_has(self) -> None:
+        groups = {caller.file: caller.group for caller in callers.CALLERS}
+        for name in ("docs.yml", "screenshot-diff.yml", "smoke.yml"):
+            with self.subTest(file=name):
+                concurrency = mapping(workflow(APPS[0] / callers.DIRECTORY / name)["concurrency"])
+                self.assertEqual(groups[name], re.sub(r"\$\{\{ github\.event\.pull_request\.number( \|\| github\.ref)? \}\}", "{0}", str(concurrency["group"])))
+        self.assertIsNone(groups["tidy-releases.yml"])
+
+    def test_a_value_yaml_reads_as_a_number_stays_text(self) -> None:
+        root = app(self, f"""{SETTINGS}[tool.fleet.ci]
+node-version-file = "1e3"
+[tool.fleet.image]
+name = "1e3"
+[tool.fleet.screenshots]
+dir = "1e3"
+[tool.fleet.docs]
+paths = ["1e3"]
+make-target = "1e3"
+[tool.fleet.smoke]
+name = "1e3"
+make-target = "1e3"
+paths = ["1e3"]
+apt-packages = ["1e3"]
+""")
+        self.assertEqual(run("--root", str(root))[0], 0)
+        found = [line for text in files(root).values() for line in text.splitlines() if "1e3" in line]
+        self.assertEqual(len(found), 13)
+        for line in found:
+            self.assertRegex(line, r'\A *(?:- |[a-z-]+: )"1e3/?"\Z')
 
 
 class Interface(unittest.TestCase):
@@ -558,6 +677,12 @@ class Interface(unittest.TestCase):
 
 def with_own(names: list[str]) -> str:
     return f"{SETTINGS}own = [{', '.join(f'{chr(34)}{name}{chr(34)}' for name in names)}]\n"
+
+
+def own_too(root: Path, name: str) -> None:
+    settings = (root / "pyproject.toml").read_text(encoding="utf-8")
+    write(root, "pyproject.toml", settings.replace("\nown = [\n", f'\nown = [\n    "{name}",\n', 1))
+    assert name in config.load(root).section("workflows")["own"]
 
 
 @contextlib.contextmanager

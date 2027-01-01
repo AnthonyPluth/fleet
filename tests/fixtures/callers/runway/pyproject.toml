@@ -7,13 +7,34 @@ own = [
     "agent-review.yml",
     "cancel-on-close.yml",
     "docker.yml",
-    "docs.yml",
     "ios-testflight.yml",
     "ios.yml",
     "merge-gate.yml",
     "preview.yml",
-    "screenshot-diff.yml",
     "security.yml",
-    "tidy-releases.yml",
-    "verify.yml",
 ]
+
+[tool.fleet.ci]
+python = "3.14"
+web-only = ["frontend/"]
+backend-only = ["runway/", "tests/", "pyproject.toml", "poetry.lock"]
+web-also = ["runway/static/"]
+web-affected-tests = true
+web-tests-all = ["ios/Runway/StoreEngine/", "ios/Tests/StoreURLCases.json"]
+
+[tool.fleet.image]
+name = "runway"
+
+[tool.fleet.smoke]
+name = "Verify flows"
+make-target = "verify-flows"
+paths = ["frontend/", "runway/domain/demo.py", "runway/verify.py", "tests/fakes/"]
+poetry-install-args = "--only main"
+
+[tool.fleet.docs]
+
+[tool.fleet.screenshots]
+dir = "screenshots/"
+names = "pages-and-flows"
+verify = "frontend/verify/verify.mjs"
+flows = "frontend/verify/flows"
