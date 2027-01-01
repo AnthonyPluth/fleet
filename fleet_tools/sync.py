@@ -3,7 +3,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-from fleet_tools import agents_md, config, drift, identity, marketplace, release, vendor
+from fleet_tools import (
+    agents_md,
+    config,
+    drift,
+    identity,
+    marketplace,
+    release,
+    vendor,
+    workflow_pins,
+)
 
 HELP = ("sync fleet's content into the consumer at this fleet's commit: the AGENTS.md and CLAUDE.md blocks (replaced, or "
         "inserted under their heading; nothing outside the markers changes), the vendored plugin files (.claude/skills/"
@@ -43,7 +52,7 @@ def ls_remote(version: str) -> str:
 
 
 def resolve(root: Path, version: str, commit: str | None = None) -> tuple[str, str]:
-    pinned, problems = drift.pinned_commit(root, version)
+    pinned, problems = workflow_pins.pinned_commit(root, version)
     if problems:
         raise SyncError(problems[0])
     if commit is not None:

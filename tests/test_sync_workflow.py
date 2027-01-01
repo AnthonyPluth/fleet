@@ -35,6 +35,7 @@ from fleet_tools import (
     self_check,
     sync_workflow,
     vendor,
+    workflow_pins,
 )
 
 ROOT = cli.ROOT
@@ -534,13 +535,13 @@ class Bodies(unittest.TestCase):
 class SyncWritesNoWorkflow(unittest.TestCase):
     def changed_by_a_sync(self, pins: str, content: str) -> tuple[Path, list[str]]:
         root = consumer(self, pins, content)
-        before = {path.name: path.read_bytes() for path in (root / drift.WORKFLOWS).iterdir()}
+        before = {path.name: path.read_bytes() for path in (root / workflow_pins.WORKFLOWS).iterdir()}
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             self.assertEqual(cli.main(["sync", "--to", pins, "--root", str(root)]), 0, out.getvalue() + err.getvalue())
         git(root, "add", "-A")
         changed = sorted(git(root, "diff", "--cached", "--name-only").split())
-        after = {path.name: path.read_bytes() for path in (root / drift.WORKFLOWS).iterdir()}
+        after = {path.name: path.read_bytes() for path in (root / workflow_pins.WORKFLOWS).iterdir()}
         self.assertEqual(after, before)
         return root, changed
 
@@ -577,7 +578,7 @@ class Fixture(unittest.TestCase):
         root = consumer(self, "v1.1.0", "v1.0.0")
         workflows = sorted(path.name for path in (root / ".github/workflows").glob("*.yml"))
         self.assertEqual(workflows, ["ci.yml", "merge-gate.yml", "sync.yml"])
-        pinned, problems = drift.pins(root)
+        pinned, problems = workflow_pins.pins(root)
         self.assertEqual((problems, pinned), ([], {"v1.1.0": [".github/workflows/merge-gate.yml", ".github/workflows/sync.yml"]}))
         self.assertEqual((root / ".fleet/version").read_text(encoding="utf-8"), f"v1.0.0\n{BUILT}\n")
         blocks = [block for file in agents_md.FILES for block in agents_md.blocks((root / file).read_text(encoding="utf-8"), file=file)]

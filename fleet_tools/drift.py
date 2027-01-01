@@ -1,11 +1,9 @@
 import argparse
 import os
-import re
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 
-from fleet_tools import agents_md, config, identity, marketplace, vendor
+from fleet_tools import agents_md, config, identity, marketplace, vendor, workflow_pins
 
 HELP = ("check that the consumer's fleet content is fleet's: every AGENTS.md and CLAUDE.md block byte-equal to fleet's at "
         "the version in its marker, every vendored file (the plugin's, tools/fleet, the pull request and issue templates) "
@@ -14,59 +12,6 @@ HELP = ("check that the consumer's fleet content is fleet's: every AGENTS.md and
         ".fleet/version, that version within the workflow pins, and .fleet/version's commit (line 2, which tools/fleet "
         "runs) the one the pins at that version name. Content at this fleet's own commit is read from this fleet's "
         "files, content at another commit from that version's tag in fleet's history")
-
-WORKFLOWS = ".github/workflows"
-PIN = re.compile(r"^[ \t]*(?:-[ \t]*)?uses:[ \t]*AnthonyPluth/fleet/[^@\s]+@(?P<ref>\S+)(?P<rest>.*)$",
-                 re.MULTILINE | re.IGNORECASE)
-PIN_VERSION = re.compile(r"#\s*(v\d+\.\d+\.\d+)\b")
-
-
-@dataclass(frozen=True)
-class Pin:
-    file: str
-    ref: str
-    version: str | None
-
-
-def find_pins(root: Path) -> list[Pin]:
-    found = []
-    for path in sorted((root / WORKFLOWS).glob("*.y*ml")):
-        name = path.relative_to(root).as_posix()
-        for pin in PIN.finditer(path.read_text(encoding="utf-8")):
-            version = PIN_VERSION.search(pin.group("rest"))
-            found.append(Pin(name, pin.group("ref"), version.group(1) if version else None))
-    return found
-
-
-def pins(root: Path) -> tuple[dict[str, list[str]], list[str]]:
-    found: dict[str, list[str]] = {}
-    problems = []
-    for pin in find_pins(root):
-        if pin.version:
-            found.setdefault(pin.version, []).append(pin.file)
-        else:
-            problems.append(f"{pin.file}: the fleet pin @{pin.ref} has no version in a comment (`# vX.Y.Z`)")
-    return found, problems
-
-
-def pinned_commit(root: Path, version: str) -> tuple[str | None, list[str]]:
-    commits: dict[str, list[str]] = {}
-    problems = []
-    for pin in find_pins(root):
-        if pin.version != version:
-            continue
-        if agents_md.COMMIT.fullmatch(pin.ref):
-            commits.setdefault(pin.ref, []).append(pin.file)
-        else:
-            problems.append(f"{pin.file}: the fleet pin at {version} is @{pin.ref[:40]}, a ref that can move; pin it by "
-                            "full commit SHA (`@<sha>   # vX.Y.Z`)")
-    if len(commits) > 1:
-        listing = "; ".join(f"{commit} in {', '.join(files)}" for commit, files in sorted(commits.items()))
-        problems.append(f"the fleet pins at {version} name more than one commit: {listing}; bump them together "
-                        "(Dependabot's fleet group does)")
-    if problems:
-        return None, problems
-    return next(iter(commits), None), []
 
 
 def is_own(content: agents_md.Content | None, version: str, own: str | None) -> bool:
@@ -149,10 +94,10 @@ def drift(root: Path, own: str | None = None) -> tuple[list[str], str]:
         vendored, vendor_problems = vendor.check(root, content, is_own(parsed, content, own))
         problems += vendor_problems
         problems += marketplace.check(root, content)
-    pinned, pin_problems = pins(root)
+    pinned, pin_problems = workflow_pins.pins(root)
     problems += pin_problems
     if content:
-        pinned_at, commit_problems = pinned_commit(root, content)
+        pinned_at, commit_problems = workflow_pins.pinned_commit(root, content)
         problems += commit_problems
         if commit and pinned_at and commit != pinned_at:
             problems.append(f"{agents_md.VERSION_FILE.as_posix()} says fleet {content} is commit {commit}, but the "
