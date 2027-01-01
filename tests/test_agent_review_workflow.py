@@ -740,9 +740,8 @@ class LockedClaudeCodeTest(unittest.TestCase):
     def test_dependabot_bumps_it_weekly_after_a_cooldown(self) -> None:
         dependabot = mapping(self_check.parse((cli.ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")))
         updates = [mapping(u) for u in dependabot["updates"]]
-        npm = [u for u in updates if u.get("package-ecosystem") == "npm"]
+        npm = [u for u in updates if u.get("package-ecosystem") == "npm" and u.get("directory") == "/.github/agent-review"]
         self.assertEqual(len(npm), 1)
-        self.assertEqual(npm[0]["directory"], "/.github/agent-review")
         self.assertEqual(mapping(npm[0]["schedule"])["interval"], "weekly")
         self.assertEqual(mapping(npm[0]["cooldown"])["default-days"], "7")
 

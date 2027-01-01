@@ -22,9 +22,13 @@ FIXTURE = cli.ROOT / "tests" / "fixtures" / "app-ci"
 ADOPTING = cli.ROOT / "docs" / "adopting.md"
 SEMGREP_SCRIPT = SCRIPTS / "security-semgrep.sh"
 SETUP_PYTHON = "$/.github/actions/setup-python-poetry"
+SETUP_NODE = "$/.github/actions/setup-node-app"
 APT_PACKAGES = "$/.github/actions/apt-packages"
 UNWANTED = ("changes", "codecov", "result")
 WEB = ("web", "web-test", "web-coverage")
+MEASURES = ("statements", "lines", "functions", "branches")
+AFFECTED = "Only the tests the change can affect (Vitest)"
+MERGE = "Merge the shards' reports and hold the coverage to the app's thresholds"
 PACKS = ("p/python", "p/security-audit", "p/owasp-top-ten", "p/javascript")
 FAKE_DOCKER = """#!/bin/sh
 case "$1" in
@@ -38,6 +42,7 @@ esac
 """
 FAKE_SLEEP = "#!/bin/sh\nexit 0\n"
 FAKE_POETRY = '#!/bin/sh\nprintf "%s\\n" "$*" >> "$LOG"\n'
+FAKE_NPX = '#!/bin/sh\nprintf "[%s]\\n" "$@" > "$LOG"\n'
 FAKE_SEMGREP = '#!/bin/sh\nprintf "%s\\n" "$@" > "$LOG"\n'
 FAKE_PYTHON = """#!/bin/sh
 printf '%s\\n' "$@" > "$LOG"
@@ -45,13 +50,14 @@ echo "JUNIT_DIR=$JUNIT_DIR JUNIT_SUITE=$JUNIT_SUITE TIMINGS_DIR=$TIMINGS_DIR" >>
 for each in "$@"; do if [ "$each" = --coverage ]; then echo data > "$APP_ROOT/.coverage"; fi; done
 """
 RUNWAY = {"PYTHON_VERSION": "3.14", "SQLITE_SHARDS": "1", "POSTGRES": "16", "POSTGRES_SHARDS": "3", "COVERAGE_FROM": "sqlite",
-          "CODECOV": "true", "AUDIT_IGNORE": "CVE-2026-0001 pillow 13.0.0\n"}
+          "CODECOV": "true", "AUDIT_IGNORE": "CVE-2026-0001 pillow 13.0.0\n", "WEB_SHARDS": "1"}
 WAYPOINT = {"PYTHON_VERSION": "3.14", "SQLITE_SHARDS": "0", "POSTGRES": "16", "POSTGRES_SHARDS": "6", "COVERAGE_FROM": "postgres",
-            "CODECOV": "true"}
+            "CODECOV": "true", "WEB_SHARDS": "3"}
 DARKROOM = {"PYTHON_VERSION": "3.15", "SQLITE_SHARDS": "4", "POSTGRES": "17", "POSTGRES_SHARDS": "6", "COVERAGE_FROM": "sqlite",
             "SPLIT_CLASSES_FROM": "50", "DATABASE_URL_VARIABLE": "TEST_DATABASE_URL",
             "POSTGRES_OPTIONS": "wal_level=minimal\nmax_wal_senders=0\ncheckpoint_timeout=1d\nmax_wal_size=4GB\nautovacuum=off\n",
-            "SEMGREP_RULES": "darkroom darkroom_browser darkroom_init run.py with_secrets.py\n"}
+            "SEMGREP_RULES": "darkroom darkroom_browser darkroom_init run.py with_secrets.py\n",
+            "WEB_SHARDS": "1", "NODE_VERSION_FILE": "frontend/.nvmrc", "WEB_BROWSER": "chromium"}
 Node = dict[str, Any]
 Ran = subprocess.CompletedProcess[str]
 
@@ -142,7 +148,8 @@ class InterfaceTest(unittest.TestCase):
             "database-url-variable": ("string", None, "DATABASE_URL"), "coverage-from": ("string", None, ""),
             "coverage-floor": ("boolean", None, "true"), "split-classes-from": ("number", None, "0"),
             "test-weights": ("string", None, "tools/test_weights.json"), "apt-packages": ("string", None, ""),
-            "audit-ignore": ("string", None, ""), "semgrep-rules": ("string", None, ""), "codecov": ("boolean", None, "false"),
+            "audit-ignore": ("string", None, ""), "semgrep-rules": ("string", None, ""), "web-shards": ("number", None, "0"),
+            "node-version-file": ("string", None, ".nvmrc"), "web-browser": ("string", None, ""), "codecov": ("boolean", None, "false"),
             "timings": ("boolean", None, "false"), "working-directory": ("string", None, "."),
             "runs-on": ("string", None, '"ubuntu-latest"'), "fleet-ref": ("string", None, "")})
 
@@ -184,7 +191,7 @@ class InterfaceTest(unittest.TestCase):
 
 class JobsTest(unittest.TestCase):
     def test_every_job_but_three_is_in_the_wanted_list(self) -> None:
-        self.assertEqual(set(jobs()) - set(UNWANTED), set(ci_changes.JOBS) - set(WEB))
+        self.assertEqual(set(jobs()) - set(UNWANTED), set(ci_changes.JOBS))
 
     def test_each_job_runs_when_the_change_needs_it(self) -> None:
         for name, job in jobs().items():
@@ -193,14 +200,16 @@ class JobsTest(unittest.TestCase):
             wanted = f"contains(fromJSON(needs.changes.outputs.jobs || '[]'), '{name}')"
             if name == "coverage":
                 self.assertIn(wanted, job["if"])
+            elif name == "web-coverage":
+                self.assertEqual((listed(job["needs"]), job["if"]), (["changes", "web-test"], wanted))
             else:
                 self.assertEqual((job["needs"], job["if"]), ("changes", wanted), name)
         self.assertNotIn("if", jobs()["changes"])
 
     def test_no_job_is_gated_on_its_list_of_shards(self) -> None:
-        for name in ("sqlite", "postgres"):
+        for name, shards in (("sqlite", "sqlite"), ("postgres", "postgres"), ("web-test", "web")):
             strategy = jobs()[name]["strategy"]
-            self.assertEqual(strategy["matrix"], {"shard": f"${{{{ fromJSON(needs.changes.outputs.{name}) }}}}"})
+            self.assertEqual(strategy["matrix"], {"shard": f"${{{{ fromJSON(needs.changes.outputs.{shards}) }}}}"})
             self.assertEqual(strategy["fail-fast"], "false")
 
     def test_the_result_needs_every_job_but_codecov(self) -> None:
@@ -218,14 +227,16 @@ class JobsTest(unittest.TestCase):
         self.assertEqual((job["continue-on-error"], job["timeout-minutes"]), ("true", "5"))
         self.assertIn("!cancelled()", job["if"])
         uploads = [each for each in steps("codecov") if each.get("uses", "").startswith("codecov/codecov-action@")]
-        self.assertEqual([each["with"].get("report_type") for each in uploads], ["test_results", None])
+        self.assertEqual([(each["with"]["flags"], each["with"].get("report_type")) for each in uploads],
+                         [("backend", "test_results"), ("backend", None), ("frontend", "test_results"), ("frontend", None)])
         for each in uploads:
             self.assertEqual((each["timeout-minutes"], each["with"]["fail_ci_if_error"], each["with"]["disable_search"]), ("2", "false", "true"))
 
     def test_the_app_and_fleet_are_checked_out_apart(self) -> None:
         for name in jobs():
             paths = [each["with"].get("path") for each in steps(name) if each.get("uses", "").startswith("actions/checkout@")]
-            expected = {"changes": ["base", "head", ".fleet"], "lint": ["app"], "codecov": [None], "result": [".fleet"]}
+            expected = {"changes": ["base", "head", ".fleet"], "lint": ["app"], "codecov": [None], "result": [".fleet"],
+                        **{web: ["app"] for web in WEB}}
             self.assertEqual(paths, expected.get(name, ["app", ".fleet"]), name)
             for each in steps(name):
                 if each.get("uses") == SETUP_PYTHON:
@@ -246,7 +257,8 @@ class JobsTest(unittest.TestCase):
 
     def test_a_check_runs_after_another_failed(self) -> None:
         later = {"lint": ["Lint (ruff)", "Type-check (mypy)", "Check import boundaries (import-linter)"],
-                 "generated": ["The API contract is up to date (make api-contract-check)", "No comments or docstrings (fleet no-comments)"]}
+                 "generated": ["The API contract is up to date (make api-contract-check)", "No comments or docstrings (fleet no-comments)"],
+                 "web": ["Lint (npm run lint)", "Build (npm run build)"]}
         for job, names in later.items():
             for name in names:
                 self.assertEqual(step(job, name)["if"], "${{ !cancelled() && steps.setup.outcome == 'success' }}", (job, name))
@@ -280,12 +292,14 @@ class InputsTest(Runner):
         (self.root / "output").unlink(missing_ok=True)
         given = {"PYTHON_VERSION": "3.14", "SQLITE_SHARDS": "0", "POSTGRES_SHARDS": "0", "POSTGRES": "", "POSTGRES_OPTIONS": "",
                  "DATABASE_URL_VARIABLE": "DATABASE_URL", "COVERAGE_FROM": "", "SPLIT_CLASSES_FROM": "0",
-                 "TEST_WEIGHTS": "tools/test_weights.json", "AUDIT_IGNORE": "", "SEMGREP_RULES": "", "CODECOV": "false", "WORKING_DIRECTORY": "."}
+                 "TEST_WEIGHTS": "tools/test_weights.json", "AUDIT_IGNORE": "", "SEMGREP_RULES": "", "WEB_SHARDS": "0",
+                 "NODE_VERSION_FILE": ".nvmrc", "WEB_BROWSER": "", "CODECOV": "false", "WORKING_DIRECTORY": "."}
         self.assertEqual(set(given), set(step("changes", "Check the inputs")["env"]))
         return self.run_script(script("changes", "Check the inputs"), {**given, **env})
 
     def test_the_apps_values_pass(self) -> None:
-        for values in ({}, RUNWAY, WAYPOINT, DARKROOM, {"TEST_WEIGHTS": "", "SEMGREP_RULES": ". .github/scripts a-b/c_d.py"}):
+        for values in ({}, RUNWAY, WAYPOINT, DARKROOM, {"TEST_WEIGHTS": "", "SEMGREP_RULES": ". .github/scripts a-b/c_d.py"},
+                       {"WEB_SHARDS": "2", "CODECOV": "true"}):
             with self.subTest(values=values):
                 result = self.check(**values)
                 self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
@@ -319,6 +333,11 @@ class InputsTest(Runner):
             ("audit-ignore, line 1,", {"AUDIT_IGNORE": "CVE-2026-0001 pillow 13.0.0 more"}),
             ("semgrep-rules", {"SEMGREP_RULES": "app --config=p/ci"}), ("semgrep-rules", {"SEMGREP_RULES": "../x"}),
             ("semgrep-rules", {"SEMGREP_RULES": "/etc"}), ("semgrep-rules must be on one line", {"SEMGREP_RULES": "app\nrun.py\n"}),
+            ("web-shards", {"WEB_SHARDS": "-1"}), ("web-shards", {"WEB_SHARDS": "1.5"}), ("web-shards", {"WEB_SHARDS": "100"}),
+            ("node-version-file", {"NODE_VERSION_FILE": "../.nvmrc"}), ("node-version-file", {"NODE_VERSION_FILE": ""}),
+            ("web-browser must be", {"WEB_SHARDS": "1", "WEB_BROWSER": "chrome"}),
+            ("web-browser must be", {"WEB_SHARDS": "1", "WEB_BROWSER": "chromium --force"}),
+            ("web-browser needs web-shards", {"WEB_BROWSER": "chromium"}),
             ("working-directory", {"WORKING_DIRECTORY": "a/../.."}), ("working-directory", {"WORKING_DIRECTORY": "./a"}),
             ("working-directory", {"WORKING_DIRECTORY": ""}),
         ):
@@ -335,7 +354,8 @@ class DecideTest(Runner):
         write(self.root, "changed.tsv", rows)
         for side in ("base", "head"):
             write(self.root, f"{side}/app/pyproject.toml", settings)
-        given = {"EVENT": event, "FILES": str(self.root / "changed.tsv"), "DIR": "app", "SQLITE_SHARDS": "1", "POSTGRES_SHARDS": "2", "SEMGREP_RULES": ""}
+        given = {"EVENT": event, "FILES": str(self.root / "changed.tsv"), "DIR": "app", "SQLITE_SHARDS": "1", "POSTGRES_SHARDS": "2",
+                 "WEB_SHARDS": "0", "SEMGREP_RULES": ""}
         self.assertEqual(set(given), set(step("changes", "Which jobs the change needs")["env"]))
         result = self.run_script(script("changes", "Which jobs the change needs"), {**given, **env})
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -348,14 +368,24 @@ class DecideTest(Runner):
         self.assertEqual(found["jobs"], ["generated", "semgrep-rules", "lint", "sqlite", "postgres", "coverage"])
         self.assertEqual((found["sqlite"], found["postgres"]), ([1], [1, 2]))
 
+    def test_an_app_with_web_shards_gets_the_web_jobs(self) -> None:
+        found = self.decide("push", "", WEB_SHARDS="3")
+        self.assertEqual(found["jobs"], ["generated", "lint", "sqlite", "postgres", "coverage", *WEB])
+        self.assertEqual((found["web"], found["web-tests"]), ([1, 2, 3], "all"))
+
+    def test_a_small_change_runs_only_the_tests_it_can_affect(self) -> None:
+        settings = '[tool.fleet.ci]\nweb-only = ["frontend/"]\nweb-affected-tests = true\n'
+        found = self.decide("pull_request", "modified\tfrontend/src/a b.ts\t\n", settings, WEB_SHARDS="3")
+        self.assertEqual((found["jobs"], found["web-tests"]), (["generated", "web"], ["src/a b.ts"]))
+
     def test_a_documentation_change_runs_the_tests_that_read_it(self) -> None:
         self.assertEqual(self.decide("pull_request", "modified\tdocs/guide.md\t\n")["jobs"], ["generated", "docs-tests"])
 
     def test_the_outputs_are_the_ones_the_jobs_read(self) -> None:
         self.assertEqual(jobs()["changes"]["outputs"], {
-            "directory": "${{ steps.inputs.outputs.directory }}", "jobs": "${{ steps.decide.outputs.jobs }}",
-            "sqlite": "${{ steps.decide.outputs.sqlite }}", "postgres": "${{ steps.decide.outputs.postgres }}"})
-        self.assertLessEqual({"jobs", "sqlite", "postgres"}, set(self.decide("push", "")))
+            "directory": "${{ steps.inputs.outputs.directory }}",
+            **{name: f"${{{{ steps.decide.outputs.{name} }}}}" for name in ("jobs", "sqlite", "postgres", "web", "web-tests")}})
+        self.assertEqual({"jobs", "sqlite", "postgres", "web", "web-tests"}, set(self.decide("push", "")))
 
     def test_the_verdict_fails_the_run_and_says_so(self) -> None:
         good = {"changes": {"result": "success", "outputs": {"jobs": '["generated", "sqlite"]'}}, "generated": {"result": "success"},
@@ -529,6 +559,109 @@ class CoverageTest(Runner):
                 self.assertEqual(self.run_script(script("coverage", "Check the coverage floors"), {"APP": "app"}).returncode, code)
 
 
+class WebTest(Runner):
+    def test_the_web_app_is_set_up_the_same_in_each_job(self) -> None:
+        for name in WEB:
+            self.assertEqual(jobs()[name]["defaults"]["run"], {"shell": "bash", "working-directory": "${{ needs.changes.outputs.directory }}/frontend"})
+            (setup,) = [each["with"] for each in steps(name) if each.get("uses") == SETUP_NODE]
+            self.assertEqual({key: value for key, value in setup.items() if key != "browser"}, {
+                "directory": "${{ needs.changes.outputs.directory }}/frontend",
+                "node-version-file": "${{ needs.changes.outputs.directory }}/${{ inputs.node-version-file }}"}, name)
+
+    def test_the_browser_is_installed_where_vitest_runs(self) -> None:
+        found = {name: each["with"].get("browser") for name in WEB for each in steps(name) if each.get("uses") == SETUP_NODE}
+        self.assertEqual(found, {"web": "${{ needs.changes.outputs.web-tests != '\"all\"' && inputs.web-browser || '' }}",
+                                 "web-test": "${{ inputs.web-browser }}", "web-coverage": None})
+
+    def test_the_apps_own_scripts_check_and_build_it(self) -> None:
+        self.assertEqual([each["run"] for each in steps("web") if str(each.get("run", "")).startswith("npm ")],
+                         ["npm run check", "npm run lint", "npm run build"])
+
+    def test_only_the_shards_drop_the_thresholds(self) -> None:
+        for measure in MEASURES:
+            self.assertEqual([name for name in jobs() if f"--coverage.thresholds.{measure}=0" in source(name)], ["web-test"], measure)
+        self.assertEqual(APP_CI.read_text(encoding="utf-8").count("--coverage.thresholds."), len(MEASURES))
+
+    def affected(self, paths: str) -> Ran:
+        self.fake("npx", FAKE_NPX)
+        self.log.unlink(missing_ok=True)
+        return self.run_script(script("web", AFFECTED), {"CHANGED": paths})
+
+    def test_a_changed_path_is_never_an_option(self) -> None:
+        related = ["[vitest]", "[related]", "[--run]", "[--passWithNoTests]"]
+        for paths in (["src/a b.ts"], ["src/a.ts", "src/$(x)/*.svelte", "src/--b\n.ts"]):
+            with self.subTest(paths=paths):
+                result = self.affected(json.dumps(paths))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual("\n".join(self.logged()), "\n".join([*related, *(f"[{path}]" for path in paths)]))
+        for refused in ('["--config=x"]', '["src/a.ts", "vite.config.ts"]', '[""]', '"all"', "", "{", "[1]"):
+            with self.subTest(refused=refused):
+                self.assertNotEqual(self.affected(refused).returncode, 0)
+                self.assertFalse(self.log.exists())
+
+    def test_no_changed_path_is_no_test(self) -> None:
+        result = self.affected("[]")
+        self.assertEqual((result.returncode, result.stdout), (0, "No file under frontend/src/ changed, so no test can be affected.\n"), result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_the_affected_tests_run_when_not_all_do(self) -> None:
+        found = step("web", AFFECTED)
+        self.assertEqual(found["if"], "${{ !cancelled() && steps.setup.outcome == 'success' && needs.changes.outputs.web-tests != '\"all\"' }}")
+        self.assertEqual(found["env"], {"CHANGED": "${{ needs.changes.outputs.web-tests }}"})
+
+    def test_a_shard_prints_its_failures_and_keeps_its_reports(self) -> None:
+        self.fake("npx", FAKE_NPX)
+        found = step("web-test", "Run this shard's tests, measuring coverage")
+        self.assertEqual((found["env"]["SHARD"], found["env"]["SHARDS"]), ("${{ matrix.shard }}", "${{ inputs.web-shards }}"))
+        result = self.run_script(script("web-test", found["name"]), {"SHARD": "2", "SHARDS": "3", "OUT": "out"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.logged(), [f"[{part}]" for part in (
+            "vitest", "run", "--coverage", "--shard=2/3", "--reporter=default", "--reporter=blob", "--outputFile.blob=out/blob/blob-2.json",
+            "--reporter=junit", "--outputFile.junit=out/junit/shard-2.xml", *(f"--coverage.thresholds.{measure}=0" for measure in MEASURES))])
+
+    def test_every_shards_report_is_merged_or_the_job_fails(self) -> None:
+        self.fake("npx", FAKE_NPX)
+        blobs = self.root / "blobs"
+        env = {"BLOBS": str(blobs), "SHARDS": "2"}
+        for missing in (1, 2):
+            with self.subTest(missing=missing):
+                (blobs / f"blob-{missing}.json").unlink(missing_ok=True)
+                write(blobs, f"blob-{3 - missing}.json", "[]")
+                result = self.run_script(script("web-coverage", MERGE), env)
+                self.assertEqual(result.returncode, 1)
+                self.assertTrue(result.stdout.startswith(f"::error::Shard {missing} of 2 "), result.stdout)
+                self.assertFalse(self.log.exists())
+        write(blobs, "blob-2.json", "[]")
+        self.assertEqual(self.run_script(script("web-coverage", MERGE), env).returncode, 0)
+        self.assertEqual(self.logged(), ["[vitest]", "[run]", f"[--merge-reports={blobs}]", "[--coverage]"])
+
+
+class CodecovTest(unittest.TestCase):
+    def test_a_report_is_sent_only_where_there_is_one(self) -> None:
+        backend = "contains(fromJSON(needs.changes.outputs.jobs || '[]'), inputs.coverage-from)"
+        web = "contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'web-coverage')"
+        self.assertEqual(jobs()["codecov"]["if"], f"${{{{ !cancelled() && inputs.codecov && !inputs.timings && ({backend} || {web}) }}}}")
+        self.assertEqual({each["name"]: each["if"] for each in steps("codecov") if "name" in each}, {
+            "Fetch the shards' test results": backend, "Upload the test results": backend,
+            **dict.fromkeys(("Fetch the combined coverage report", "Upload the coverage"),
+                            "${{ !cancelled() && inputs.coverage-from != '' && needs.coverage.result == 'success' }}"),
+            **dict.fromkeys(("Fetch the web shards' test results", "Upload the web app's test results"), f"${{{{ !cancelled() && {web} }}}}"),
+            **dict.fromkeys(("Fetch the web app's coverage report", "Upload the web app's coverage"),
+                            "${{ !cancelled() && needs.web-coverage.result == 'success' }}")})
+
+    def test_no_report_is_saved_that_no_test_measured(self) -> None:
+        self.assertEqual(step("coverage", "Save the report for Codecov")["if"], "inputs.codecov && inputs.coverage-from != '' && !inputs.timings")
+        self.assertEqual(step("web-coverage", "Save the report for Codecov")["if"], "inputs.codecov && !inputs.timings")
+
+    def test_each_report_is_fetched_by_the_name_it_was_saved_under(self) -> None:
+        saved = {each["with"]["name"].replace("${{ matrix.shard }}", "*") for name in jobs() for each in steps(name)
+                 if each.get("uses", "").startswith("actions/upload-artifact@")}
+        for name in jobs():
+            for each in steps(name):
+                if each.get("uses", "").startswith("actions/download-artifact@"):
+                    self.assertIn(each["with"].get("pattern", each["with"].get("name")), saved, (name, each["name"]))
+
+
 class DocsTestsTest(Runner):
     def test_only_the_modules_that_read_documentation_run(self) -> None:
         app = self.root / "app"
@@ -585,7 +718,7 @@ class SelfTestTest(unittest.TestCase):
         self.assertEqual(given, {
             "fleet-ref": "${{ github.sha }}", "working-directory": "tests/fixtures/app-ci", "python-version": "3.14", "sqlite-shards": "1",
             "postgres": "16", "postgres-shards": "2", "database-url-variable": "TEST_DATABASE_URL", "coverage-from": "sqlite",
-            "split-classes-from": "50", "semgrep-rules": "fixture", "apt-packages": "hello"})
+            "split-classes-from": "50", "semgrep-rules": "fixture", "apt-packages": "hello", "web-shards": "2"})
         self.assertEqual(set(found["with"]) - set(given), {"postgres-options", "audit-ignore"})
 
     def test_the_run_fails_unless_ok_is_true(self) -> None:
@@ -602,8 +735,10 @@ class SelfTestTest(unittest.TestCase):
         self.assertTrue(ci_changes.settings(config.load(FIXTURE)).docs_tests)
         self.assertEqual(set(settings["fleet"]), {"ci", "coverage", "no-comments"})
         self.assertEqual(ci_changes.docs_tests(FIXTURE), ["tests.test_docs"])
-        ecosystems = parsed(cli.ROOT / ".github" / "dependabot.yml")["updates"]
-        self.assertIn("/tests/fixtures/app-ci", [each.get("directory") for each in ecosystems if each["package-ecosystem"] == "pip"])
+        self.assertLessEqual({"check", "lint", "build"}, set(json.loads((FIXTURE / "frontend" / "package.json").read_text(encoding="utf-8"))["scripts"]))
+        self.assertGreaterEqual(len(list((FIXTURE / "frontend" / "src").glob("*.test.ts"))), 2)
+        updates = [(each["package-ecosystem"], each.get("directory")) for each in parsed(cli.ROOT / ".github" / "dependabot.yml")["updates"]]
+        self.assertLessEqual({("pip", "/tests/fixtures/app-ci"), ("npm", "/tests/fixtures/app-ci/frontend")}, set(updates))
 
 
 class DocsTest(unittest.TestCase):
