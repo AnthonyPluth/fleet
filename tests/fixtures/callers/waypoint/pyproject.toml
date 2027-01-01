@@ -5,16 +5,19 @@ version = "1.0.0"
 [tool.fleet.workflows]
 own = [
     "agent-review.yml",
-    "cancel-on-close.yml",
     "control-smoke.yml",
     "docker.yml",
     "docs.yml",
     "ios-phone.yml",
     "ios-testflight.yml",
     "ios.yml",
-    "merge-gate.yml",
     "screenshot-diff.yml",
     "security.yml",
     "tidy-releases.yml",
+]
+gate-ignored = ["Screenshot diff"]
+cancel-groups = [
+    "docker-image-refs/pull/{0}/merge",
+    "security-refs/pull/{0}/merge",
 ]
 runner-variable = "RUNS_ON"

@@ -1,0 +1,16 @@
+name: Cancel runs on close
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  cancel:
+    uses: AnthonyPluth/fleet/.github/workflows/cancel-on-close.yml@%%pin%%
+    with:
+      groups: '%%cancel-groups%%'   # {0} is the pull request's number, never github.ref, which is main's once it is merged
+%%if runs-on%%
+      runs-on: %%runs-on%%
+%%end%%

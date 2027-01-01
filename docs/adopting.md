@@ -548,23 +548,31 @@ The workflow conventions check runs wherever `.github/workflows/` or `.github/ac
 
 ```toml
 [tool.fleet.workflows]
-own = ["docker.yml", "preview.yml"]
+own = ["ci.yml", "docker.yml", "preview.yml", "security.yml"]
+gate-required = ["CI"]
+gate-ignored = ["Preview"]
+cancel-groups = ["docker-image-refs/pull/{0}/merge", "security-refs/pull/{0}/merge"]
 runner-variable = "RUNS_ON"
 ```
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `own` | none | The app's own files in `.github/workflows/`, by name. fleet never writes or deletes one, even where it has a template for it. |
-| `runner-variable` | none | The repository variable that names the app's runners, as JSON. A call of a workflow with a `runs-on` input then passes it, and `"ubuntu-latest"` for Dependabot's and forks' pull requests, as the callers in this guide do with `RUNS_ON`. Without the key no call passes `runs-on`. None of the files below calls such a workflow. |
+| `gate-required` | none | Workflows the merge gate requires, by their `name:`, besides "Docker image", "Security scans" and "CodeQL", which it always does. |
+| `gate-ignored` | none | Workflows whose runs the merge gate doesn't count, by their `name:`. |
+| `cancel-groups` | none | The concurrency groups of the app's own workflows that a closed pull request cancels, with `{0}` where its number goes. Those of the files fleet generates are added to them. |
+| `runner-variable` | none | The repository variable that names the app's runners, as JSON. A call of a workflow with a `runs-on` input then passes it, and `"ubuntu-latest"` for Dependabot's and forks' pull requests, as the callers in this guide do with `RUNS_ON`. Without the key no call passes `runs-on`. Of the files below only `cancel-on-close.yml` calls such a workflow. |
 
-The table alone makes these six:
+The table alone makes these:
 
 | File | Calls | Runs |
 | --- | --- | --- |
 | `agent-task.yml` | [Agent tasks](#agent-tasks), with `default-model: opus` and `setup: make setup` | When the owner adds the label `agent:start` to an issue |
+| `cancel-on-close.yml` | [Cancel runs on close](#cancel-runs-on-close), with `cancel-groups` and each generated file's group. Without any group there is no such file | When a pull request is merged or closed |
 | `deep-scan-due.yml` | [Deep-scan reminder](#deep-scan-reminder) | On the 2nd of each quarter's first month |
 | `fleet-sync.yml` | [Content sync](#content-sync-two-pins-two-bots) | When `main`'s workflows change, and weekly |
 | `merge-gate-threads.yml` | [Open review threads](#open-review-threads) | On a review, a review comment, or Codex's own comment |
+| `merge-gate.yml` | [Merge gate](#merge-gate), with `require-codex-review: true`, `automerge-fleet-bumps: true` and `after-merge-workflows: docker.yml security.yml fleet-sync.yml`; its lists are [below](#the-merge-gates-lists) | When one of a pull request's workflows or checks finishes |
 | `mining-tasks.yml` | [Ticked rows](#ticked-rows-become-agent-tasks) | When the owner edits the "Repeated review findings" issue |
 | `review-mining.yml` | [Review mining](#review-mining) | Monthly |
 
@@ -575,6 +583,22 @@ The table alone makes these six:
 - **The pin** is the one the app's workflows carry, which must agree, or `.fleet/version`'s where they carry none. Dependabot moves it from then on: `--check` reads each file at the pin it carries.
 - **`fleet sync` and `fleet drift` don't cover these files yet.** Until they do, run `tools/fleet workflows` after a sync, and `--check` to see whether anyone changed one.
 - **A setting is a value and nothing more.** The table takes these keys and no others, and a value that doesn't fit its key (a line break, a `${{`, a quote, anything outside printable ASCII) is refused before anything is written, so a setting can't add a step, a trigger, a permission or an expression.
+
+#### The merge gate's lists
+
+`fleet workflows` writes them from the `name:` and the triggers of every file in `.github/workflows/`, generated or in `own`, so a file that moves from `own` to generated, and keeps its name, doesn't change `merge-gate.yml`.
+
+- **The workflows that start the gate** are all those with a `pull_request` trigger, less the ignored ones.
+- **The required ones** are "Docker image", "Security scans", "CodeQL" and `gate-required`. The gate of an app without a workflow of the first two names waits for it and never passes.
+- **The ignored ones** are `gate-ignored`, and "Screenshot diff" where fleet generates that file. The app's own workflow of that name counts unless `gate-ignored` lists it.
+
+Each of these stops the command before it writes anything, and names the file:
+
+- A required name that would never come, or not on every push: no workflow of that name has a `pull_request` trigger; the one that has it also has a path filter (`paths`, `paths-ignore`), `types` without both `opened` and `synchronize`, or a branch filter other than `branches: [main]`; or the gate ignores it. "Docker image" and "Security scans" are held to this once the app has `docker.yml` or `security.yml`, or another file of that name.
+- A file in `own` with no `name:`, with another name than letters, digits, spaces, `-` and `_`, or with an `on:` that can't be read.
+- Two workflows of one name that a pull request starts, since the gate goes by name.
+
+With `merge-gate.yml` in `own`, none of this is checked and `gate-required` and `gate-ignored` do nothing.
 
 ### The size of AGENTS.md
 

@@ -8,7 +8,8 @@ from consumers import state, temporary, write
 
 from fleet_tools import caller_settings, cli, config
 
-ACCEPTED = {"own": "preview.yml", "runner-variable": "RUNS_ON"}
+ACCEPTED = {"own": "preview.yml", "gate-required": "CI", "gate-ignored": "iOS phone-backend_2", "cancel-groups": "docker-image-refs/pull/{0}/merge",
+            "runner-variable": "RUNS_ON"}
 REFUSED = ("{}\n", "{}\r", "\n{}", "{}\n    steps:", "${{{{ github.token }}}}", "{}${{{{ secrets.X }}}}", '"{}"', "'{}", '{}"', "-{}", "- {}",
            "&{}", "*{}", "!{}", "{}é", "é{}", "{}\u2028", "{}\x7f", "{} # x", "{}: x", " {}", "{} ", "")
 
@@ -95,9 +96,27 @@ class Refused(unittest.TestCase):
         for name in ("RUNS-ON", "vars.RUNS_ON", "RUNS_ON || 'x'", "1RUNS", "A B", "A'B"):
             self.refused(f"[tool.fleet.workflows]\nrunner-variable = {toml(name)}\n", "[tool.fleet.workflows] runner-variable")
 
+    def test_a_workflows_name_is_plain_text(self) -> None:
+        for key in ("gate-required", "gate-ignored"):
+            for name in ("CI|.*", ".*", "CI.", "CI (fast)", "CI+", "a/b", "a:b", "null", "NULL", "12", "0x1F", "1e3", "2027-01-01", "-CI", "CI\tx"):
+                self.refused(f"[tool.fleet.workflows]\n{key} = [{toml(name)}]\n", f"[tool.fleet.workflows] {key}")
+            for name in ("CI", "iOS phone backend", "3D checks", "nullable", "on", "a-b_c"):
+                conf = config.load(app(self, f"[tool.fleet.workflows]\n{key} = [{toml(name)}]\n"))
+                workflows = caller_settings.load(conf).workflows
+                self.assertEqual({"gate-required": workflows.gate_required, "gate-ignored": workflows.gate_ignored}[key], (name,))
+
+    def test_a_group_has_the_pull_requests_number_once(self) -> None:
+        for group in ("verify-", "docker-image-refs/heads/main", "{0}", "{0}-verify", "verify-{1}", "verify-{0}-{0}", "verify-{{0}}", "verify-{0", "a'-{0}",
+                      "verify-{0}{1}"):
+            self.refused(f"[tool.fleet.workflows]\ncancel-groups = [{toml(group)}]\n", "[tool.fleet.workflows] cancel-groups", "{0}")
+        for group in ("verify-{0}", "security-refs/pull/{0}/merge", "Docker image-refs/pull/{0}/merge"):
+            conf = config.load(app(self, f"[tool.fleet.workflows]\ncancel-groups = [{toml(group)}]\n"))
+            self.assertEqual(caller_settings.load(conf).workflows.cancel_groups, (group,))
+
     def test_without_the_keys_nothing_is_set(self) -> None:
         conf = config.load(app(self, "[tool.fleet.workflows]\n"))
-        self.assertEqual(caller_settings.load(conf), caller_settings.Settings(caller_settings.Workflows(own=(), runner_variable=None)))
+        self.assertEqual(caller_settings.load(conf), caller_settings.Settings(caller_settings.Workflows(
+            own=(), gate_required=(), gate_ignored=(), cancel_groups=(), runner_variable=None)))
 
     def test_every_table_refuses_a_key_it_doesnt_know(self) -> None:
         for table in caller_settings.TABLES:

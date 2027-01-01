@@ -1,0 +1,50 @@
+name: Merge gate
+
+on:  # zizmor: ignore[dangerous-triggers] runs main's copy; nothing of the pull request is checked out, and the event's values are inputs
+%%if gate-listens%%
+  workflow_run:
+    workflows:   # every workflow here that a pull request starts, less the ones the gate ignores
+      %%gate-listens%%
+    types: [completed]
+%%end%%
+  check_suite:
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Pull request number"
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: merge-gate-${{ github.event.workflow_run.head_sha || github.event.check_suite.head_sha || inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
+      (github.event_name == 'check_suite' && github.event.check_suite.app.slug != 'github-actions')
+    permissions:
+      contents: write          # merge Dependabot's pull requests, and read pyproject.toml
+      pull-requests: write     # merge them, mark a draft ready, and read their commits and files
+      statuses: write          # the "Merge gate" status
+      actions: write           # read the pull request's workflow runs, and start main's release after a merge
+      checks: read             # other apps' check runs
+    uses: AnthonyPluth/fleet/.github/workflows/merge-gate.yml@%%pin%%
+    with:
+      sha: ${{ github.event.workflow_run.head_sha || github.event.check_suite.head_sha }}
+      pr: ${{ inputs.pr }}
+      required-workflows: |
+        Docker image
+        Security scans
+        CodeQL
+        %%gate-required%%
+%%if gate-ignored%%
+      ignored-workflows: "%%gate-ignored%%"
+%%end%%
+      require-codex-review: true
+      automerge-fleet-bumps: true   # a merge made with the gate's token starts no push workflow, so the gate starts these
+      after-merge-workflows: docker.yml security.yml fleet-sync.yml
