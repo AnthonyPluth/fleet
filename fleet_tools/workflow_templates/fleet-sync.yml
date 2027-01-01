@@ -1,0 +1,33 @@
+name: Sync fleet content
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/**]
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: "Print the plan and the pull request instead of opening it"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: fleet-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    permissions:
+      contents: read           # the checkout; the pull request is pushed with the App token
+      issues: write            # the migration issue
+    uses: AnthonyPluth/fleet/.github/workflows/sync.yml@%%pin%%
+    with:
+      app-id: ${{ vars.FLEET_BOT_APP_ID }}
+      dry-run: ${{ inputs.dry-run || false }}
+    secrets:
+      FLEET_BOT_PRIVATE_KEY: ${{ secrets.FLEET_BOT_PRIVATE_KEY }}
+      CODEX_TRIGGER_TOKEN: ${{ secrets.CODEX_TRIGGER_TOKEN }}

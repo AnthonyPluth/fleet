@@ -1,0 +1,4 @@
+---
+kind: added
+---
+`fleet workflows` writes an app's callers of fleet's workflows from `[tool.fleet.workflows]` in its `pyproject.toml`, and `--check` names each file that isn't what the settings make it. The table alone makes the six callers with nothing to set: `agent-task.yml`, `deep-scan-due.yml`, `fleet-sync.yml`, `merge-gate-threads.yml`, `mining-tasks.yml` and `review-mining.yml`. `own` lists the app's own workflow files, which fleet never writes, and `runner-variable` names the repository variable with its runners. A setting can't add a step, a trigger, a permission or an expression, an unknown key is refused, and nothing is written unless everything can be. Without the table nothing changes, and `fleet sync` and `fleet drift` don't know about the generated files yet: an app waits for the release that says they do. `docs/adopting.md`, "Generated callers".

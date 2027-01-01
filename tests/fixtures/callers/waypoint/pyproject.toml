@@ -1,0 +1,20 @@
+[project]
+name = "waypoint"
+version = "1.0.0"
+
+[tool.fleet.workflows]
+own = [
+    "agent-review.yml",
+    "cancel-on-close.yml",
+    "control-smoke.yml",
+    "docker.yml",
+    "docs.yml",
+    "ios-phone.yml",
+    "ios-testflight.yml",
+    "ios.yml",
+    "merge-gate.yml",
+    "screenshot-diff.yml",
+    "security.yml",
+    "tidy-releases.yml",
+]
+runner-variable = "RUNS_ON"

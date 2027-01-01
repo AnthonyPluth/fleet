@@ -1,0 +1,14 @@
+[project]
+name = "darkroom"
+version = "1.0.0"
+
+[tool.fleet.workflows]
+own = [
+    "agent-review.yml",
+    "cancel-on-close.yml",
+    "ci.yml",
+    "control-smoke.yml",
+    "docker.yml",
+    "merge-gate.yml",
+    "security.yml",
+]

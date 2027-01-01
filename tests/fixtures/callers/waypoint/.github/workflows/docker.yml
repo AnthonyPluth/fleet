@@ -1,0 +1,31 @@
+name: Docker image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      timings:
+        description: Print each Postgres test's time
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: docker-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-latest   # hosted: a fixture, which never runs
+    permissions:
+      contents: read
+    steps:
+      - run: make check

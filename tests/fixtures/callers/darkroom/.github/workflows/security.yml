@@ -1,0 +1,28 @@
+name: Security scans
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  scans:
+    permissions:
+      contents: read
+      pull-requests: read
+      security-events: write
+      actions: read
+      id-token: write
+    uses: AnthonyPluth/fleet/.github/workflows/security.yml@0123456789abcdef0123456789abcdef01234567   # v5.0.0
+    with:
+      code-paths: ^(darkroom|frontend/src)/

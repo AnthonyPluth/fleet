@@ -1,0 +1,23 @@
+name: Agent task
+
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  agent:
+    # fleet's workflow applies this filter too; here, nothing else gets a runner, a write token or the secrets
+    if: github.event.label.name == 'agent:start' && github.event.sender.login == github.repository_owner
+    permissions:
+      contents: write          # push the agent's branch
+      pull-requests: write     # open the draft pull request
+      issues: write            # remove the start label and comment the run's link
+    uses: AnthonyPluth/fleet/.github/workflows/agent-task.yml@%%pin%%
+    with:
+      default-model: opus      # an issue's Model section overrides it
+      setup: make setup        # what `make check` needs
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

@@ -1,0 +1,27 @@
+name: Merge gate threads
+
+on:
+  pull_request_review:
+    types: [submitted]
+  pull_request_review_comment:
+    types: [created, edited, deleted]
+  issue_comment:   # zizmor: ignore[dangerous-triggers] only Codex's own comment on a pull request starts a job, which checks out nothing and passes main's merge gate only the number
+    types: [created, edited]
+
+permissions: {}
+
+jobs:
+  decide:
+    if: github.event_name != 'issue_comment' && github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      actions: write   # start the merge gate
+    uses: AnthonyPluth/fleet/.github/workflows/merge-gate-threads.yml@%%pin%%
+    with:
+      pr: ${{ github.event.pull_request.number }}
+  codex-comment:
+    if: github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.comment.user.login == 'chatgpt-codex-connector[bot]'
+    permissions:
+      actions: write   # start the merge gate
+    uses: AnthonyPluth/fleet/.github/workflows/merge-gate-threads.yml@%%pin%%
+    with:
+      pr: ${{ github.event.issue.number }}

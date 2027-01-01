@@ -1,0 +1,24 @@
+name: Preview
+
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long to keep it up (minutes, at most 120)
+        default: "60"
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest   # hosted: a fixture, which never runs
+    permissions:
+      contents: read
+    steps:
+      - run: make preview

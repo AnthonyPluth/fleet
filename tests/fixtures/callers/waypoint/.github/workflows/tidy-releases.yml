@@ -1,0 +1,34 @@
+name: Tidy releases
+
+on:
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: "Versions to delete, separated by spaces (v1.0.2 v2.0.4): the release, its tag and its image"
+        required: true
+      retag:
+        description: "Floating image tags to point elsewhere first, as tag=version (2=2.3.21 1.0=1.0.1)"
+        required: false
+        default: ""
+      confirm:
+        description: 'Type "delete" to confirm'
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: docker-image-refs/heads/main
+  cancel-in-progress: false
+
+jobs:
+  tidy:
+    permissions:
+      contents: write
+      packages: write
+    uses: AnthonyPluth/fleet/.github/workflows/tidy-releases.yml@0123456789abcdef0123456789abcdef01234567   # v5.0.0
+    with:
+      image: waypoint
+      versions: ${{ inputs.versions }}
+      retag: ${{ inputs.retag }}
+      confirm: ${{ inputs.confirm }}
+      runs-on: ${{ vars.RUNS_ON != '' && github.actor != 'dependabot[bot]' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') && vars.RUNS_ON || '"ubuntu-latest"' }}

@@ -1,0 +1,15 @@
+name: Deep scan due
+
+on:
+  schedule:
+    - cron: "17 7 2 1,4,7,10 *"   # quarterly
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  remind:
+    permissions:
+      contents: read   # count the commits since the last scan
+      issues: write    # read the earlier issues and open the reminder
+    uses: AnthonyPluth/fleet/.github/workflows/deep-scan-due.yml@%%pin%%
