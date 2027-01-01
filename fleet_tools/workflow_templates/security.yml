@@ -1,0 +1,46 @@
+name: Security scans
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  scans:
+    permissions:
+      contents: read
+      pull-requests: read      # the pull request's changed files
+      security-events: write   # the SARIF uploads
+      actions: read            # Scorecard
+      id-token: write          # Scorecard publishes its results
+    uses: AnthonyPluth/fleet/.github/workflows/security.yml@%%pin%%
+    with:
+      code-paths: %%code-paths%%
+      semgrep-paths: "%%semgrep-paths%%"
+      web-dirs: frontend
+      image-paths: %%image-paths%%
+%%if image-ignore-file%%
+      trivy-image-ignore-file: "%%image-ignore-file%%"
+%%end%%
+%%if sarif-upload%%
+      sarif-upload: %%sarif-upload%%
+%%end%%
+%%if fail-on-findings%%
+      fail-on-findings: %%fail-on-findings%%
+%%end%%
+%%if scorecard%%
+      scorecard: %%scorecard%%
+%%end%%
+%%if runs-on%%
+      runs-on: %%runs-on%%
+%%end%%

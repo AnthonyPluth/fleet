@@ -1,0 +1,4 @@
+---
+kind: added
+---
+`fleet workflows` writes two more of an app's callers. `agent-review.yml` comes with `[tool.fleet.workflows]` and is the documented caller, triggers and permissions included; `[tool.fleet.review]` adds to its `generated` files and sets its `second-review-paths`, and an app with `[tool.fleet.verification]` passes `verification: true`. `security.yml` comes with `[tool.fleet.security]`: `code-paths` and `semgrep-paths` (both required), `image-paths`, `image-ignore-file`, and the switches `sarif-upload`, `fail-on-findings` and `scorecard`, each written only where the app sets it, so whether a scan's finding fails its job stays the app's choice. An app without `[tool.fleet.workflows]` sees nothing. An app that has the table and its own `agent-review.yml` or `security.yml` keeps the file by leaving it in `own`. `docs/adopting.md`, "Generated callers".

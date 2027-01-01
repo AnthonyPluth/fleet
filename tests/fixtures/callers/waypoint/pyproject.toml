@@ -4,7 +4,6 @@ version = "1.0.0"
 
 [tool.fleet.workflows]
 own = [
-    "agent-review.yml",
     "cancel-on-close.yml",
     "control-smoke.yml",
     "docker.yml",
@@ -14,7 +13,51 @@ own = [
     "ios.yml",
     "merge-gate.yml",
     "screenshot-diff.yml",
-    "security.yml",
     "tidy-releases.yml",
 ]
 runner-variable = "RUNS_ON"
+
+[tool.fleet.review]
+generated = ["docs/src/content/docs/contributing/feature-map.md"]
+second-review-paths = [
+    "waypoint/oidc.py",
+    "waypoint/tls.py",
+    "waypoint/domain/visibility.py",
+    "waypoint/domain/trippeople.py",
+    "waypoint/domain/loyalty.py",
+    "waypoint/domain/photos.py",
+    "waypoint/domain/photogrants.py",
+    "waypoint/domain/photoproxy.py",
+    "waypoint/domain/offline.py",
+    "waypoint/server/api/review.py",
+    "waypoint/server/api/trips.py",
+    "waypoint/server/mcp_access.py",
+    "waypoint/domain/mail/review.py",
+    "waypoint/domain/mail/assist.py",
+    "waypoint/monitoring.py",
+    "frontend/src/lib/offline-vault.ts",
+    ".semgrep/**",
+    "SECURITY.md",
+    "Dockerfile*",
+]
+
+[tool.fleet.security]
+code-paths = [
+    "waypoint/",
+    "frontend/src/",
+    ".semgrep/",
+    "run.py",
+    "with_secrets.py",
+    "frontend/index.html",
+    "frontend/package.json",
+    "pyproject.toml",
+]
+semgrep-paths = [
+    "waypoint/",
+    "run.py",
+    "with_secrets.py",
+    "frontend/src/",
+    "frontend/index.html",
+    "frontend/package.json",
+    "pyproject.toml",
+]
