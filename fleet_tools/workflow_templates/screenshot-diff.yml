@@ -1,0 +1,20 @@
+name: Screenshot diff
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+concurrency:
+  group: screenshot-diff-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  diff:
+    permissions:
+      contents: read         # check out the pull request's images
+      pull-requests: write   # the comment
+    uses: AnthonyPluth/fleet/.github/workflows/screenshot-diff.yml@%%pin%%
+    with:
+      dir: "%%screenshots-dir%%"

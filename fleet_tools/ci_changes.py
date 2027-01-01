@@ -16,6 +16,8 @@ HELP = ("decide which of app-ci.yml's jobs a pull request's changed files can af
 TABLE = "ci"
 PATHS = ("web-only", "backend-only", "web-also", "web-tests-all", "not-docs")
 SWITCHES = ("web-affected-tests", "docs-tests")
+CALLERS_KEYS = ("python", "node-version-file")
+KEYS = (*PATHS, *SWITCHES, *CALLERS_KEYS)
 JOBS = ("generated", "semgrep-rules", "lint", "sqlite", "postgres", "coverage", "docs-tests", "web", "web-test", "web-coverage")
 CHANGES = "changes"
 PULL_REQUEST = "pull_request"
@@ -102,10 +104,9 @@ def switch_setting(section: dict[str, Any], key: str) -> bool:
 
 def settings(conf: config.Config) -> Settings:
     section = conf.section(TABLE)
-    unknown = sorted(set(section) - {*PATHS, *SWITCHES})
+    unknown = sorted(set(section) - {*KEYS})
     if unknown:
-        raise config.ConfigError(f"[tool.fleet.{TABLE}] has unknown key(s) {', '.join(map(repr, unknown))}; it takes "
-                                 f"{', '.join((*PATHS, *SWITCHES))}")
+        raise config.ConfigError(f"[tool.fleet.{TABLE}] has unknown key(s) {', '.join(map(repr, unknown))}; it takes {', '.join(KEYS)}")
     not_docs = paths_setting(section, "not-docs")
     for entry in not_docs:
         if not documentation(entry):

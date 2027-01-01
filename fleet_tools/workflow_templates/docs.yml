@@ -1,0 +1,51 @@
+name: Docs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "Makefile"
+      %%docs-paths%%
+      - ".github/workflows/docs.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "Makefile"
+      %%docs-paths%%
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: docs-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  docs:
+    permissions:
+      contents: read
+      pages: write      # publish the site
+      id-token: write   # prove to Pages the artifact came from this workflow
+    uses: AnthonyPluth/fleet/.github/workflows/docs.yml@%%pin%%
+%%if docs-inputs%%
+    with:
+%%end%%
+%%if docs-make-target%%
+      make-target: "%%docs-make-target%%"
+%%end%%
+%%if node-version-file%%
+      node-version-file: "%%node-version-file%%"
+%%end%%
+%%if docs-npm-lockfiles%%
+      npm-lockfiles: |
+        %%docs-npm-lockfiles%%
+%%end%%
+%%if docs-browser%%
+      browser: "%%docs-browser%%"
+%%end%%
+%%if runs-on%%
+      runs-on: %%runs-on%%
+%%end%%

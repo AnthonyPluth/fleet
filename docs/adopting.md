@@ -536,8 +536,9 @@ Waypoint sets no `[tool.fleet.verification]`, so neither the verification check 
 | `[tool.fleet.no-comments]` | `fleet no-comments` | `paths`: what to read (default: every tracked file); `skip`: substrings of paths to leave out (default `.semgrep/examples/`, `node_modules/`). |
 | `[tool.fleet.verification]` | verification (`--pr-event`) | `required` (default `false`): a missing or malformed record in the pull request's description is a problem on a ready pull request, else a warning; `exempt-authors` (default `["dependabot[bot]", "fleet-bot[bot]"]`): pull requests by these authors are skipped. The table's presence turns the check on ([Verification records](#verification-records)). `guides` (no default): the directory of [verification guides](#verification-guides), relative to the repository root and below it, which turns on the `verification-guides` check. `[tool.fleet.verification.gap-issues]` (opt-in, read by `review-mining.yml` only): `pulls` (default 3) and `days` (default 60); its presence makes a gap on that many merged pull requests in that window an issue ([Review mining](#review-mining)). |
 | `[tool.fleet.coverage]` | `fleet coverage-floor` | `overall`: the floor for the whole report; `modules`: path prefix to floor, for each module with statements (the longest matching prefix wins). |
-| `[tool.fleet.ci]` | `fleet ci-changes` | Which files can affect which half of the app's checks: `web-only`, `backend-only`, `web-also`, `web-affected-tests`, `web-tests-all`, `docs-tests` and `not-docs` ([What a change runs](#what-a-change-runs)). |
+| `[tool.fleet.ci]` | `fleet ci-changes` | Which files can affect which half of the app's checks: `web-only`, `backend-only`, `web-also`, `web-affected-tests`, `web-tests-all`, `docs-tests` and `not-docs` ([What a change runs](#what-a-change-runs)). `python` and `node-version-file` are for `fleet workflows` ([Generated callers](#generated-callers)). |
 | `[tool.fleet.workflows]` | `fleet workflows` | `own`: the app's own workflow files, which fleet never writes; `runner-variable`: the repository variable that names the app's runners ([Generated callers](#generated-callers)). The table's presence turns the generated callers on. |
+| `[tool.fleet.docs]`, `[tool.fleet.image]`, `[tool.fleet.smoke]` | `fleet workflows` | The callers that only some apps have, each with its own values ([Callers with a table of their own](#callers-with-a-table-of-their-own)). They do nothing without `[tool.fleet.workflows]`. |
 | `[tool.fleet.prepush]` | `fleet prepush` | `commands`: the app's own fast checks, each a shell command run with `sh -c` from the app's root, after `fleet checks` and `fleet drift` ([Before pushing](#before-pushing)); none by default. |
 
 The workflow conventions check runs wherever `.github/workflows/` or `.github/actions/` exists: bash as each workflow's default shell, except in a caller whose every job calls a reusable workflow (`uses:` and no `steps:`), which runs no shell of its own, every action pinned by its commit SHA with its version in a comment (an action of the repository's own, `./<path>` or `$/<path>`, has no pin, and `$/` takes no ref), `gh api ... per_page=` with `--paginate`, no `runner`, `steps`, `job` or `env` expression in a workflow's or job's `env:`, every event under `on:` one GitHub Actions has (an `on:` the check can't read is reported), and every job's `runs-on:` either fleet's `vars.RUNS_ON` line (`fleet_tools/checks/workflows.py`) or `runs-on: ubuntu-latest   # hosted: <why it needs GitHub's runners>`; a job that only macOS can build (an iPhone app's Xcode build) may instead use a pinned `runs-on: macos-<number>   # hosted: <why>`, or a pinned `runs-on: xcode-<number>   # hosted: <why>`, never `macos-latest`, `xcode-latest` or a larger runner (`macos-15-xlarge`, `xcode-27-xlarge`); the number is ASCII digits only. `xcode-<number>` is a GitHub-hosted runner label: as of 2026-11-18 the [actions/runner-images README](https://github.com/actions/runner-images/blob/main/README.md) lists the row "Xcode 27 | arm64 | `xcode-27` or `xcode-27-xlarge`", linking [images/macos/xcode-27-arm64-Readme.md](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md). It is allowed for an iPhone app that needs a newer SDK than the `macos-<number>` images carry ([#148](https://github.com/AnthonyPluth/fleet/issues/148)). GitHub's standard macOS runners are free for a public repository and cost ten times a Linux minute in a private one. A `runs-on` under `with:` is a reusable workflow's input, which the check leaves alone, so the callers below pass as written.
@@ -555,7 +556,7 @@ runner-variable = "RUNS_ON"
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `own` | none | The app's own files in `.github/workflows/`, by name. fleet never writes or deletes one, even where it has a template for it. |
-| `runner-variable` | none | The repository variable that names the app's runners, as JSON. A call of a workflow with a `runs-on` input then passes it, and `"ubuntu-latest"` for Dependabot's and forks' pull requests, as the callers in this guide do with `RUNS_ON`. Without the key no call passes `runs-on`. None of the files below calls such a workflow. |
+| `runner-variable` | none | The repository variable that names the app's runners, as JSON. A call of a workflow with a `runs-on` input then passes it, and `"ubuntu-latest"` for Dependabot's and forks' pull requests, as the callers in this guide do with `RUNS_ON`. Without the key no call passes `runs-on`. `screenshot-diff.yml` never does: it stays on GitHub's runners. |
 
 The table alone makes these six:
 
@@ -574,7 +575,54 @@ The table alone makes these six:
 - **To take a file over**, add it to `own` and take the generated line out of it.
 - **The pin** is the one the app's workflows carry, which must agree, or `.fleet/version`'s where they carry none. Dependabot moves it from then on: `--check` reads each file at the pin it carries.
 - **`fleet sync` and `fleet drift` don't cover these files yet.** Until they do, run `tools/fleet workflows` after a sync, and `--check` to see whether anyone changed one.
-- **A setting is a value and nothing more.** The table takes these keys and no others, and a value that doesn't fit its key (a line break, a `${{`, a quote, anything outside printable ASCII) is refused before anything is written, so a setting can't add a step, a trigger, a permission or an expression.
+- **A setting is a value and nothing more.** Each table takes its keys and no others, and a value that doesn't fit its key (a line break, a `${{`, a quote, anything outside printable ASCII) is refused before anything is written, so a setting can't add a step, a trigger, a permission or an expression.
+
+#### Callers with a table of their own
+
+Beside the core, each of these is written where the app has its table, and deleted once the table goes:
+
+| File | Needs | Calls | Runs |
+| --- | --- | --- | --- |
+| `docs.yml` | `[tool.fleet.docs]`, which may be empty | [Docs](#docs) | For a change to `docs/`, the `Makefile`, the table's `paths` or the file itself |
+| `screenshot-diff.yml` | `[tool.fleet.screenshots]`, the table the images check reads | [Screenshot diff](#screenshot-diff) | On every pull request |
+| `smoke.yml` | `[tool.fleet.smoke]` | [Verify](#verify-control-smoke-verify-flows) | For a change to the table's `paths` or the file itself |
+| `tidy-releases.yml` | `[tool.fleet.image]` | [Tidy releases](#tidy-releases) | By hand. It waits for a release in progress only where `docker.yml` runs in the group `docker-image-${{ github.ref }}`, so an app whose group has another name changes that before it adds the table |
+
+```toml
+[tool.fleet.ci]
+python = "3.14"
+
+[tool.fleet.image]
+name = "waypoint"
+
+[tool.fleet.smoke]
+name = "Control smoke"
+make-target = "control-smoke"
+paths = ["frontend/verify/", "waypoint/verify.py", "tools/control", "poetry.lock"]
+timeout-minutes = 20
+
+[tool.fleet.docs]
+make-target = "docs-site"
+```
+
+| Table | Key | Default | Meaning |
+| --- | --- | --- | --- |
+| `ci` | `python` | the called workflow's | The Python `smoke.yml` sets up (`"3.14"`), named once for every caller that sets one up. |
+| | `node-version-file` | the called workflow's | The file that names the Node version (`"frontend/.nvmrc"`), for `smoke.yml` and `docs.yml`. |
+| `docs` | `paths` | none | What else the site is built from, beside `docs/` and the `Makefile`. |
+| | `make-target`, `browser` | the called workflow's | The inputs of those names. |
+| | `npm-lockfiles` | the called workflow's | That input, as a list. |
+| `image` | `name` | required | The image's name in the owner's registry, without the owner. |
+| `screenshots` | `dir` | required | Where the committed screenshots live. The table's other keys are the images check's. |
+| `smoke` | `name` | required | The workflow's name and its job's, which the merge gate and the status show (`"Control smoke"`). |
+| | `make-target` | required | The `make` target to run. |
+| | `paths` | required | What a change must touch for the run to start. |
+| | `timeout-minutes`, `poetry-install-args` | the called workflow's | The inputs of those names. |
+| | `apt-packages` | none | Debian packages the target needs, as a list. |
+
+A key that isn't set is an input that isn't passed, so the default is the one in the called workflow's table below. A path ending in `/` is a directory and any other is one file, as in `[tool.fleet.ci]`, in letters, digits and `._/-`.
+
+A pull request's runs of the first three are in the groups `docs-<number>`, `screenshot-diff-<number>` and `smoke-<number>`. An app that writes its own [`cancel-on-close.yml`](#cancel-runs-on-close) lists them there as `docs-{0}`, `screenshot-diff-{0}` and `smoke-{0}`, in place of the group its own file had (`verify-{0}`, `control-smoke-{0}`): a run in a group it doesn't list goes on after the pull request closes.
 
 ### The size of AGENTS.md
 
@@ -612,6 +660,7 @@ web-tests-all = ["ios/Runway/StoreEngine/", "ios/Tests/StoreURLCases.json"]
 | `web-tests-all` | none | Paths that run every Vitest test anyway. `frontend/src/test/` always does. |
 | `docs-tests` | `false` | A change to documentation alone runs the test modules that read documentation. |
 | `not-docs` | none | Paths under `docs/` that are not documentation, such as a generated file a test compares. |
+| `python`, `node-version-file` | none | Read by `fleet workflows`, not here ([Callers with a table of their own](#callers-with-a-table-of-their-own)). |
 
 A path ending in `/` is a directory; any other is one file, so a directory without its `/` matches nothing. Documentation is `docs/` and the top-level `.md` files, less `not-docs`, and affects neither half. A renamed file counts under both its names.
 

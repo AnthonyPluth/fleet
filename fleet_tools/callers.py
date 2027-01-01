@@ -2,7 +2,7 @@ import argparse
 import os
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeAlias
@@ -63,10 +63,14 @@ class Caller:
 CALLERS = (
     Caller("agent-task.yml"),
     Caller("deep-scan-due.yml"),
+    Caller("docs.yml", caller_settings.DOCS, "docs-{0}"),
     Caller("fleet-sync.yml"),
     Caller("merge-gate-threads.yml"),
     Caller("mining-tasks.yml"),
     Caller("review-mining.yml"),
+    Caller("screenshot-diff.yml", caller_settings.SCREENSHOTS, "screenshot-diff-{0}"),
+    Caller("smoke.yml", caller_settings.SMOKE, "smoke-{0}"),
+    Caller("tidy-releases.yml", caller_settings.IMAGE),
 )
 
 
@@ -108,6 +112,39 @@ def runner(variable: str | None) -> str:
     return "" if variable is None else f"${{{{ {RUNNER.replace('vars.RUNS_ON', f'vars.{variable}')} }}}}"
 
 
+def or_nothing(value: str | int | None) -> str:
+    return "" if value is None else str(value)
+
+
+def path_filters(paths: Iterable[str]) -> tuple[str, ...]:
+    return tuple(f'- "{path}**"' if path.endswith("/") else f'- "{path}"' for path in paths)
+
+
+def docs_values(docs: caller_settings.Docs | None, shared: Mapping[str, Value]) -> dict[str, Value]:
+    if docs is None:
+        return {}
+    inputs: dict[str, Value] = {"docs-make-target": or_nothing(docs.make_target), "docs-npm-lockfiles": docs.npm_lockfiles,
+                                "docs-browser": or_nothing(docs.browser)}
+    given = any([*inputs.values(), shared["node-version-file"], shared["runs-on"]])
+    return {**inputs, "docs-paths": path_filters(docs.paths), "docs-inputs": "given" if given else ""}
+
+
+def image_values(image: caller_settings.Image | None) -> dict[str, Value]:
+    return {} if image is None else {"image-name": image.name}
+
+
+def screenshots_values(screenshots: caller_settings.Screenshots | None) -> dict[str, Value]:
+    return {} if screenshots is None else {"screenshots-dir": f"{screenshots.dir.removesuffix('/')}/"}
+
+
+def smoke_values(smoke: caller_settings.Smoke | None) -> dict[str, Value]:
+    if smoke is None:
+        return {}
+    return {"smoke-name": smoke.name, "smoke-make-target": smoke.make_target, "smoke-paths": path_filters(smoke.paths),
+            "smoke-timeout-minutes": or_nothing(smoke.timeout_minutes), "smoke-poetry-install-args": or_nothing(smoke.poetry_install_args),
+            "smoke-apt-packages": " ".join(smoke.apt_packages)}
+
+
 def wanted(conf: config.Config, settings: caller_settings.Settings) -> list[Caller]:
     return [caller for caller in CALLERS
             if caller.file not in settings.workflows.own and (caller.table is None or conf.has(caller.table))]
@@ -117,7 +154,10 @@ def render(root: Path, conf: config.Config, pin: Pin) -> dict[Path, str]:
     if not pin.valid():
         raise CallersError([f"the fleet pin {str(pin)[:80]!r} isn't a commit and a version (`<commit>   # vX.Y.Z`)"])
     settings = caller_settings.load(conf)
-    values: dict[str, Value] = {"pin": str(pin), "runs-on": runner(settings.workflows.runner_variable)}
+    values: dict[str, Value] = {"pin": str(pin), "runs-on": runner(settings.workflows.runner_variable), "python": or_nothing(settings.ci.python),
+                                "node-version-file": or_nothing(settings.ci.node_version_file)}
+    values |= {**docs_values(settings.docs, values), **image_values(settings.image), **screenshots_values(settings.screenshots),
+               **smoke_values(settings.smoke)}
     return {root / DIRECTORY / caller.file: f"{NOTE}\n{fill(caller.file, (TEMPLATES / caller.file).read_text(encoding='utf-8'), values)}"
             for caller in wanted(conf, settings)}
 
