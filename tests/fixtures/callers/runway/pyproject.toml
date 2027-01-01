@@ -1,0 +1,19 @@
+[project]
+name = "runway"
+version = "1.0.0"
+
+[tool.fleet.workflows]
+own = [
+    "agent-review.yml",
+    "cancel-on-close.yml",
+    "docker.yml",
+    "docs.yml",
+    "ios-testflight.yml",
+    "ios.yml",
+    "merge-gate.yml",
+    "preview.yml",
+    "screenshot-diff.yml",
+    "security.yml",
+    "tidy-releases.yml",
+    "verify.yml",
+]

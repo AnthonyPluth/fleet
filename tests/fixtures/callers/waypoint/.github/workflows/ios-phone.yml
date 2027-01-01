@@ -1,0 +1,26 @@
+name: iOS phone backend
+
+on:
+  pull_request:
+    branches: [main]
+    paths: [ios/phone.yml, ios/PhoneBackend/**, waypoint/server/phone.py, .github/workflows/ios-phone.yml]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ios-phone-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  stage:
+    name: Python and the web app for the phone
+    runs-on: ubuntu-latest   # hosted: a fixture, which never runs
+    permissions:
+      contents: read
+    steps:
+      - run: make ios-phone

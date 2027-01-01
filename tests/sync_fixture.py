@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from consumers import WAYPOINT, commit, git
 
-from fleet_tools import agents_md, drift, identity, marketplace, release, vendor
+from fleet_tools import agents_md, identity, marketplace, release, vendor, workflow_pins
 
 ROOT = Path(__file__).resolve().parent.parent
 KEY = re.compile(r"^(pins|content)=(v\d+\.\d+\.\d+)$")
@@ -66,7 +66,7 @@ def build(out: Path, pins: str, content: str, source: Path = WAYPOINT) -> Path:
                          "from a checkout")
     old = label(source)
     shutil.copytree(source, out)
-    workflows = out / drift.WORKFLOWS
+    workflows = out / workflow_pins.WORKFLOWS
     for path in sorted(workflows.glob("*.y*ml")):
         text = path.read_text(encoding="utf-8").replace(f"# {old}", f"# {pins}").replace(release.FIXTURE_COMMIT, own)
         path.write_text(text, encoding="utf-8")

@@ -1,0 +1,24 @@
+name: Docs
+
+on:
+  push:
+    branches: [main]
+    paths: [docs/**, Makefile, .github/workflows/docs.yml]
+  pull_request:
+    branches: [main]
+    paths: [docs/**, Makefile, .github/workflows/docs.yml]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: docs-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  docs:
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: AnthonyPluth/fleet/.github/workflows/docs.yml@0123456789abcdef0123456789abcdef01234567   # v5.0.0

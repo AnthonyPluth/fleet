@@ -1,0 +1,26 @@
+name: iOS TestFlight
+
+on:
+  push:
+    branches: [main]
+    paths: [ios/**, "!ios/**/*.md", runway/static/ios-icon-1024.png, .github/workflows/ios-testflight.yml]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ios-testflight-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  upload:
+    name: Build and upload to TestFlight
+    runs-on: ubuntu-latest   # hosted: a fixture, which never runs
+    permissions:
+      contents: read
+    steps:
+      - run: make ios-testflight

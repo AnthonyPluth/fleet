@@ -1,0 +1,35 @@
+name: Verify flows
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - frontend/**
+      - runway/domain/demo.py
+      - runway/verify.py
+      - tests/fakes/**
+      - .github/workflows/verify.yml
+  pull_request:
+    branches: [main]
+    paths:
+      - frontend/**
+      - runway/domain/demo.py
+      - runway/verify.py
+      - tests/fakes/**
+      - .github/workflows/verify.yml
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: verify-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  flows:
+    name: Verify flows
+    permissions:
+      contents: read
+    uses: AnthonyPluth/fleet/.github/workflows/verify.yml@0123456789abcdef0123456789abcdef01234567   # v5.0.0
+    with:
+      make-target: verify-flows

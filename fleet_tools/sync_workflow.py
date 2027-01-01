@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from fleet_tools import agents_md, config, drift, release
+from fleet_tools import agents_md, config, release, workflow_pins
 
 HELP = ("plan the consumer's content sync from its workflow pins, for sync.yml: nothing when the pins and .fleet/version "
         "agree, a `chore: fleet content vX.Y.Z` pull request when the pins are newer in the same major, a migration issue "
@@ -57,19 +57,17 @@ def content_version(root: Path) -> agents_md.Content:
 
 
 def plan(root: Path) -> Plan:
-    pinned, problems = drift.pins(root)
+    pinned, problems = workflow_pins.pins(root)
     if problems:
         raise PlanError("; ".join(problems))
     if len(pinned) > 1:
-        listing = "; ".join(f"{version} in {', '.join(files)}"
-                            for version, files in sorted(pinned.items(), key=lambda item: agents_md.version_key(item[0])))
-        raise PlanError(f"the fleet pins disagree: {listing}; bump them together (Dependabot's fleet group does)")
+        raise PlanError(workflow_pins.disagreement(pinned))
     if not pinned:
-        return Plan(NONE, "", "", "", (), f"no fleet pin in {drift.WORKFLOWS}; nothing to sync to")
+        return Plan(NONE, "", "", "", (), f"no fleet pin in {workflow_pins.WORKFLOWS}; nothing to sync to")
     stored = content_version(root)
     content = stored.version
     pin, files = next(iter(pinned.items()))
-    commit, problems = drift.pinned_commit(root, pin)
+    commit, problems = workflow_pins.pinned_commit(root, pin)
     if problems:
         raise PlanError("; ".join(problems))
     where = ", ".join(files)

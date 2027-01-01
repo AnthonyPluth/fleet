@@ -1,0 +1,32 @@
+name: Merge gate
+
+on:  # zizmor: ignore[dangerous-triggers]
+  workflow_run:
+    workflows: [Docker image, Security scans, Docs, Control smoke, iOS]
+    types: [completed]
+  check_suite:
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Pull request number"
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: merge-gate-${{ github.event.workflow_run.head_sha || github.event.check_suite.head_sha || inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: write
+      actions: write
+      checks: read
+    uses: AnthonyPluth/fleet/.github/workflows/merge-gate.yml@0123456789abcdef0123456789abcdef01234567   # v5.0.0
+    with:
+      sha: ${{ github.event.workflow_run.head_sha || github.event.check_suite.head_sha }}
+      pr: ${{ inputs.pr }}
