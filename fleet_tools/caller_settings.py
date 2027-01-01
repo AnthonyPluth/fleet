@@ -7,6 +7,9 @@ from fleet_tools import config
 WORKFLOWS = "workflows"
 PLAIN = re.compile(r"[ -~]*")
 EXPRESSION = "${{"
+WORKFLOW_NAME = re.compile(r"(?!(?i:null)\Z|[0-9]\S*\Z)[A-Za-z0-9_](?:[A-Za-z0-9 _-]*[A-Za-z0-9_-])?")
+NAME_TAKES = "a workflow's name, in letters, digits, spaces, `-` and `_`, and not a number (Docker image)"
+GROUP = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9._/ -]*[A-Za-z0-9._/-])?\{0\}(?:[A-Za-z0-9._/ -]*[A-Za-z0-9._/-])?")
 
 
 @dataclass(frozen=True)
@@ -24,6 +27,9 @@ class Text:
 TABLES: dict[str, dict[str, Text]] = {
     WORKFLOWS: {
         "own": Text(re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*\.ya?ml"), "the name of a file in .github/workflows/ (preview.yml)", several=True),
+        "gate-required": Text(WORKFLOW_NAME, NAME_TAKES, several=True),
+        "gate-ignored": Text(WORKFLOW_NAME, NAME_TAKES, several=True),
+        "cancel-groups": Text(GROUP, "a concurrency group with one {0} where the pull request's number goes (verify-{0})", several=True),
         "runner-variable": Text(re.compile(r"[A-Za-z_][A-Za-z0-9_]*"), "the name of a repository variable (RUNS_ON)"),
     },
 }
@@ -32,6 +38,9 @@ TABLES: dict[str, dict[str, Text]] = {
 @dataclass(frozen=True)
 class Workflows:
     own: tuple[str, ...]
+    gate_required: tuple[str, ...]
+    gate_ignored: tuple[str, ...]
+    cancel_groups: tuple[str, ...]
     runner_variable: str | None
 
 
@@ -66,4 +75,10 @@ def texts(found: dict[str, Any], table: str, key: str) -> tuple[str, ...]:
 
 def load(conf: config.Config) -> Settings:
     found = section(conf, WORKFLOWS)
-    return Settings(workflows=Workflows(own=texts(found, WORKFLOWS, "own"), runner_variable=text(found, WORKFLOWS, "runner-variable")))
+    return Settings(workflows=Workflows(
+        own=texts(found, WORKFLOWS, "own"),
+        gate_required=texts(found, WORKFLOWS, "gate-required"),
+        gate_ignored=texts(found, WORKFLOWS, "gate-ignored"),
+        cancel_groups=texts(found, WORKFLOWS, "cancel-groups"),
+        runner_variable=text(found, WORKFLOWS, "runner-variable"),
+    ))

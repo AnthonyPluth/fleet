@@ -1,0 +1,4 @@
+---
+kind: added
+---
+`fleet workflows` also writes `merge-gate.yml` and `cancel-on-close.yml` for an app with a `[tool.fleet.workflows]` table. The gate starts after every workflow that has a `pull_request` trigger, read from the `name:` and `on:` of each file in `.github/workflows/`, and requires "Docker image", "Security scans", "CodeQL" and what the new key `gate-required` adds; `gate-ignored` names the workflows that don't count, and `cancel-groups` the concurrency groups of the app's own workflows that a closed pull request cancels. A required name that no workflow on a pull request has, or whose file has a path filter, is refused, and so are an own file whose `name:` or `on:` can't be read and two workflows of one name, before anything is written. Nothing changes for an app without the table. What apps do: nothing. `docs/adopting.md`, "The merge gate's lists".

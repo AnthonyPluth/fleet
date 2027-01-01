@@ -1,4 +1,6 @@
 import argparse
+import itertools
+import json
 import os
 import re
 import sys
@@ -9,6 +11,14 @@ from typing import TypeAlias
 
 from fleet_tools import agents_md, caller_settings, config, workflow_pins
 from fleet_tools.checks import workflows
+from fleet_tools.self_check import (
+    BlockScalar,
+    Node,
+    Unreadable,
+    flow,
+    parse,
+    unreadable,
+)
 
 HELP = ("write the app's callers of fleet's workflows from its [tool.fleet] settings: each file fleet has a template for, at the one pin the "
         "app's workflows carry (.fleet/version's where they carry none), over whatever is there, unless [tool.fleet.workflows] `own` names it; "
@@ -29,6 +39,13 @@ INLINE = re.compile(NAME)
 LINES = re.compile(rf"( *){NAME}")
 IF = re.compile(r"%%if ([a-z]+(?:-[a-z]+)*)%%")
 END = "%%end%%"
+GATE = "merge-gate.yml"
+CANCEL = "cancel-on-close.yml"
+REQUIRED = {"Docker image": "docker.yml", "Security scans": "security.yml"}
+CODEQL = "CodeQL"
+NEVER_COUNTED = ("Cancel runs on close", "Merge gate")
+SCREENSHOTS = "Screenshot diff"
+PATH_FILTERS = ("paths", "paths-ignore")
 
 
 class CallersError(Exception):
@@ -60,11 +77,20 @@ class Caller:
     group: str | None = None
 
 
+@dataclass(frozen=True)
+class Started:
+    name: str
+    file: str
+    filtered: bool
+
+
 CALLERS = (
     Caller("agent-task.yml"),
+    Caller(CANCEL),
     Caller("deep-scan-due.yml"),
     Caller("fleet-sync.yml"),
     Caller("merge-gate-threads.yml"),
+    Caller(GATE),
     Caller("mining-tasks.yml"),
     Caller("review-mining.yml"),
 )
@@ -109,17 +135,124 @@ def runner(variable: str | None) -> str:
 
 
 def wanted(conf: config.Config, settings: caller_settings.Settings) -> list[Caller]:
-    return [caller for caller in CALLERS
-            if caller.file not in settings.workflows.own and (caller.table is None or conf.has(caller.table))]
+    found = [caller for caller in CALLERS
+             if caller.file not in settings.workflows.own and (caller.table is None or conf.has(caller.table))]
+    return [caller for caller in found if caller.file != CANCEL or cancelled(found, settings)]
+
+
+def cancelled(found: list[Caller], settings: caller_settings.Settings) -> list[str]:
+    return sorted({*settings.workflows.cancel_groups, *(caller.group for caller in found if caller.group is not None)})
+
+
+def text_of(path: Path) -> str:
+    try:
+        return path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise CallersError([f"{shown(path.name)}: can't be read as UTF-8 text"]) from error
+
+
+def path_filter(tree: Node) -> bool | None:
+    named = workflows.events(tree)
+    if not named:
+        raise ValueError
+    if "pull_request" not in named:
+        return None
+    trigger = tree["on"] if isinstance(tree, dict) else ""
+    read = flow(trigger) if isinstance(trigger, str) else trigger
+    event = read["pull_request"] if isinstance(read, dict) else ""
+    filters = flow(event) if isinstance(event, str) and event else event
+    if isinstance(filters, dict):
+        return any(key in filters for key in PATH_FILTERS)
+    if isinstance(filters, BlockScalar) or filters not in ("", "~", "null"):
+        raise ValueError
+    return False
+
+
+def described(file: str, text: str) -> Started | None:
+    where = shown(file)
+    try:
+        tree = parse(text)
+    except Unreadable as error:
+        raise CallersError([unreadable(where, error)]) from error
+    name = tree.get("name", "") if isinstance(tree, dict) else ""
+    if not isinstance(name, str) or not name:
+        raise CallersError([f"{where}: has no `name:` on one line, which the merge gate's lists need; give it one"])
+    if not caller_settings.WORKFLOW_NAME.fullmatch(name):
+        raise CallersError([f"{where}: its `name:`, {name[:60]!r}, isn't {caller_settings.NAME_TAKES}, and the merge gate's lists take no other; "
+                            "change it"])
+    try:
+        filtered = path_filter(tree)
+    except ValueError as error:
+        raise CallersError([f"{where}: its `on:` is missing or can't be read, so the merge gate's lists can't tell whether a pull request starts it; "
+                            "write it as a block mapping or a list"]) from error
+    return None if filtered is None else Started(name, file, filtered)
+
+
+def declared(root: Path, rendered: dict[Path, str]) -> list[Path]:
+    own = caller_settings.load(config.load(root)).workflows.own
+    return sorted({*rendered, *(path for path in workflow_files(root) if path.name in own)})
+
+
+def started(root: Path, rendered: dict[Path, str]) -> list[Started]:
+    found: list[Started] = []
+    problems: list[str] = []
+    for path in declared(root, rendered):
+        try:
+            each = described(path.name, rendered[path] if path in rendered else text_of(path))
+        except CallersError as error:
+            problems += error.problems
+            continue
+        found += [] if each is None else [each]
+    if problems:
+        raise CallersError(problems)
+    return sorted(found, key=lambda each: (each.name, each.file))
+
+
+def never_comes(name: str, found: list[Started], ignored: set[str]) -> str | None:
+    each = next((each for each in found if each.name == name), None)
+    if name in ignored:
+        return "it ignores that workflow's runs"
+    if each is not None:
+        return f"{each.file} has a path filter, so not every pull request starts it" if each.filtered else None
+    return None if name == CODEQL else f"no pull request starts a workflow of that name{f' from {REQUIRED[name]}' if name in REQUIRED else ''}"
+
+
+def gate(root: Path, settings: caller_settings.Settings, rendered: dict[Path, str]) -> dict[str, Value]:
+    found, present = started(root, rendered), {path.name for path in declared(root, rendered)}
+    names = {each.name for each in found}
+    generated = {each.name for each in found if root / DIRECTORY / each.file in rendered}
+    ignored = {*settings.workflows.gate_ignored, *({SCREENSHOTS} & generated)}
+    asked = {*settings.workflows.gate_required}
+    always = {CODEQL, *(name for name, file in REQUIRED.items() if name in names or file in present)}
+    problems = [f"{shown(later.file)}: has the `name:` of {shown(first.file)}, {first.name!r}, and the merge gate goes by name; change one"
+                for first, later in itertools.pairwise(found) if first.name == later.name]
+    problems += [f"{shown(GATE)}: requires {name!r}, but {reason}; change that workflow or [tool.fleet.{caller_settings.WORKFLOWS}], or the gate "
+                 "would wait for it forever"
+                 for name in sorted(asked | always) if (reason := never_comes(name, found, {*ignored, *NEVER_COUNTED}))]
+    if problems:
+        raise CallersError(problems)
+    return {
+        "gate-listens": tuple(f'- "{name}"' for name in sorted(names - ignored - {*NEVER_COUNTED})),
+        "gate-required": tuple(sorted(asked - {*REQUIRED, CODEQL})),
+        "gate-ignored": "|".join(sorted(ignored)),
+    }
 
 
 def render(root: Path, conf: config.Config, pin: Pin) -> dict[Path, str]:
     if not pin.valid():
         raise CallersError([f"the fleet pin {str(pin)[:80]!r} isn't a commit and a version (`<commit>   # vX.Y.Z`)"])
     settings = caller_settings.load(conf)
-    values: dict[str, Value] = {"pin": str(pin), "runs-on": runner(settings.workflows.runner_variable)}
-    return {root / DIRECTORY / caller.file: f"{NOTE}\n{fill(caller.file, (TEMPLATES / caller.file).read_text(encoding='utf-8'), values)}"
-            for caller in wanted(conf, settings)}
+    found = wanted(conf, settings)
+    values: dict[str, Value] = {"pin": str(pin), "runs-on": runner(settings.workflows.runner_variable),
+                                "cancel-groups": json.dumps(cancelled(found, settings))}
+    rendered = {root / DIRECTORY / caller.file: filled(caller.file, values) for caller in found if caller.file != GATE}
+    if any(caller.file == GATE for caller in found):
+        rendered[root / DIRECTORY / GATE] = filled(GATE, {**values, **gate(root, settings, rendered)})
+    return {path: rendered[path] for path in sorted(rendered)}
+
+
+def filled(file: str, values: Mapping[str, Value]) -> str:
+    return f"{NOTE}\n{fill(file, (TEMPLATES / file).read_text(encoding='utf-8'), values)}"
 
 
 def workflow_files(root: Path) -> list[Path]:
@@ -153,9 +286,10 @@ def plan(root: Path, pin: Pin) -> dict[Path, str | None]:
     conf = config.load(root)
     if not conf.has(caller_settings.WORKFLOWS):
         return {}
-    rendered = render(root, conf, pin)
-    if problems := undeclared(root, {*caller_settings.load(conf).workflows.own}, {path.name for path in rendered}):
+    settings = caller_settings.load(conf)
+    if problems := undeclared(root, {*settings.workflows.own}, {caller.file for caller in wanted(conf, settings)}):
         raise CallersError(problems)
+    rendered = render(root, conf, pin)
     retired = [path for path in workflow_files(root) if path not in rendered and is_generated(path)]
     return {**rendered, **dict.fromkeys(retired)}
 
@@ -206,7 +340,10 @@ def check(root: Path) -> list[str]:
                             "again")
             continue
         if pin not in rendered:
-            rendered[pin] = render(root, conf, pin)
+            try:
+                rendered[pin] = render(root, conf, pin)
+            except CallersError as error:
+                return [*problems, *error.problems]
         if path.read_bytes() != rendered[pin][path].encode("utf-8"):
             problems.append(f"{shown(name)}: differs from what [tool.fleet] and fleet's template make it; change the settings, not the file, and run "
                             "`fleet workflows`")
@@ -228,6 +365,8 @@ def stored_pin(root: Path) -> Pin:
 
 
 def current_pin(root: Path) -> Pin:
+    for path in workflow_files(root):
+        text_of(path)
     pinned, problems = workflow_pins.pins(root)
     if not problems and len(pinned) > 1:
         problems = [workflow_pins.disagreement(pinned)]

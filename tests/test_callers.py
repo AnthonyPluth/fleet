@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 import re
 import shutil
@@ -12,6 +13,9 @@ from unittest import mock
 
 from consumers import FIXTURES, RUNWAY, WAYPOINT, copy, state, temporary, write
 from test_checks_workflows import ROOT, snippets
+from test_merge_gate import Gate as MergeGate
+from test_merge_gate import codeql_run
+from test_merge_gate import run as workflow_run
 from test_merge_gate_threads_caller import zizmor
 
 from fleet_tools import (
@@ -35,6 +39,7 @@ NO_RUNNER = ("screenshot-diff.yml",)
 LEVELS = {"none": 0, "read": 1, "write": 2}
 SETTINGS = "[tool.fleet.workflows]\n"
 TASK = ".github/workflows/agent-task.yml"
+OWN = "name: The apps own\non:\n  push:\n"
 MADE_UP = """name: Made up
 
 on:
@@ -214,7 +219,7 @@ class Command(unittest.TestCase):
 
     def test_a_new_app_gets_the_core_at_its_contents_pin_and_a_second_run_changes_nothing(self) -> None:
         root = app(self)
-        core = sorted(caller.file for caller in callers.CALLERS if caller.table is None)
+        core = sorted(caller.file for caller in callers.CALLERS if caller.table is None and caller.file != callers.CANCEL)
         code, out, err = run("--root", str(root))
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out.splitlines(), [*(f".github/workflows/{name}: wrote" for name in core),
@@ -254,10 +259,9 @@ class Command(unittest.TestCase):
         before = state(root)
         self.assertEqual(run("--root", str(root))[0], 0)
         self.assertEqual(state(root), before)
-        own = config.load(root).section("workflows")["own"]
         cases: dict[str, tuple[str, Callable[[], object]]] = {
             "preview.yml": ("names a file that isn't there", lambda: (root / ".github/workflows/preview.yml").unlink()),
-            "agent-task.yml": ("starts with the generated note", lambda: write(root, "pyproject.toml", with_own([*own, "agent-task.yml"]))),
+            "agent-task.yml": ("starts with the generated note", lambda: take_over(root, "agent-task.yml")),
             "more.yaml": ("neither generated nor in [tool.fleet.workflows] `own`", lambda: write(root, ".github/workflows/more.yaml", "name: More\n")),
         }
         for name, (words, change) in cases.items():
@@ -285,8 +289,7 @@ class Command(unittest.TestCase):
 
     def test_a_file_taken_over_is_the_apps(self) -> None:
         root = copy(self, APPS[2], repository=False)
-        own = config.load(root).section("workflows")["own"]
-        write(root, "pyproject.toml", with_own([*own, "agent-task.yml"]))
+        take_over(root, "agent-task.yml")
         text = (root / TASK).read_text(encoding="utf-8").removeprefix(f"{callers.NOTE}\n").replace("opus", "sonnet")
         write(root, TASK, text)
         before = state(root)
@@ -357,9 +360,9 @@ class Command(unittest.TestCase):
             write(with_table, "pyproject.toml", SETTINGS)
             self.assertIn("made-up.yml: deleted\n", run("--root", str(with_table))[1])
             own = app(self, with_own(["made-up.yml"]) + "[tool.fleet.made-up]\n")
-            write(own, ".github/workflows/made-up.yml", "name: The app's own\n")
+            write(own, ".github/workflows/made-up.yml", OWN)
             self.assertEqual(run("--root", str(own))[0], 0)
-            self.assertEqual(files(own)["made-up.yml"], "name: The app's own\n")
+            self.assertEqual(files(own)["made-up.yml"], OWN)
 
 
 class Check(unittest.TestCase):
@@ -504,7 +507,7 @@ class Templates(unittest.TestCase):
             with self.subTest(template=caller.file):
                 self.assertNotRegex(text, r"(?m)^\s*(?:-\s*)?(?:steps|run|runs-on):(?! %%runs-on%%$)")
                 for line in text.splitlines():
-                    if "uses:" in line:
+                    if re.search(r"\buses:", line):
                         self.assertRegex(line, r"\A    uses: (?:AnthonyPluth/fleet/\.github/workflows/[a-z-]+\.yml@%%pin%%|\./\.github/workflows/%%[a-z-]+%%)\Z")
 
     def test_no_setting_changes_more_than_its_value(self) -> None:
@@ -541,6 +544,286 @@ class Templates(unittest.TestCase):
         self.assertGreaterEqual(takes, 2)
 
 
+class Gate(unittest.TestCase):
+    def refused(self, root: Path, *words: str) -> None:
+        before = state(root)
+        for check in ((), ("--check",)):
+            with self.subTest(words=words, check=check):
+                code, out, err = run("--root", str(root), *check)
+                self.assertEqual((code, out), (1, ""), err)
+                (problem,) = err.splitlines()
+                for word in words:
+                    self.assertIn(word, problem)
+                self.assertEqual(state(root), before)
+
+    def made(self, settings: str = "", **own: str) -> Path:
+        texts = {f"{name.replace('_', '-')}.yml": text for name, text in own.items()}
+        root = app(self, with_own([*texts]) + "gate-required = []\n")
+        always = {file: name for name, file in callers.REQUIRED.items()}
+        for name in texts:
+            write(root, f".github/workflows/{name}", f"name: {always[name]}\non: pull_request\n" if name in always else OWN)
+        self.assertEqual(run("--root", str(root)), (0, mock.ANY, ""))
+        for name, text in texts.items():
+            write(root, f".github/workflows/{name}", text)
+        write(root, "pyproject.toml", with_own([*texts]) + settings)
+        return root
+
+    def test_the_listened_to_and_required_names_of_each_app(self) -> None:
+        always = ["Docker image", "Security scans", "CodeQL"]
+        lists = {
+            "runway": (["Docker image", "Docs", "Security scans", "Verify flows", "iOS"], always),
+            "waypoint": (["Control smoke", "Docker image", "Docs", "Security scans", "iOS", "iOS phone backend"], always),
+            "darkroom": (["CI", "Control smoke", "Docker image", "Security scans"], [*always, "CI"]),
+        }
+        for root in APPS:
+            with self.subTest(app=root.name):
+                self.assertEqual((listens(root), requires(root)), lists[root.name])
+
+    def test_the_ignored_names(self) -> None:
+        ignores = {"runway": "Preview|Screenshot diff", "waypoint": "Screenshot diff", "darkroom": None}
+        for root in APPS:
+            self.assertEqual(passed(root).get("ignored-workflows"), ignores[root.name])
+        shots = MADE_UP.replace("Made up", "Screenshot diff")
+        with templates(self, {"shots.yml": shots}):
+            for settings in ("", 'gate-ignored = ["Screenshot diff"]\n'):
+                root = app(self, SETTINGS + settings)
+                self.assertEqual(run("--root", str(root))[0], 0)
+                self.assertEqual((passed(root)["ignored-workflows"], listens(root)), ("Screenshot diff", []))
+        root = self.made(shots=shots.replace("@%%pin%%", f"@{PIN}").split("%%if")[0])
+        self.assertEqual(run("--root", str(root))[0], 0)
+        self.assertEqual((passed(root).get("ignored-workflows"), listens(root)), (None, ["Screenshot diff"]), "the app's own, which it didn't say to ignore")
+
+    def test_moving_a_file_out_of_own_leaves_the_gate_as_it_was(self) -> None:
+        with templates(self, {"made-up.yml": MADE_UP}, group="made-up-{0}"):
+            moved = set()
+            for fixture in APPS:
+                root = copy(self, fixture, repository=False)
+                self.assertEqual(run("--root", str(root))[0], 0)
+                after = files(root)
+                settings = (root / "pyproject.toml").read_text(encoding="utf-8")
+                for caller in callers.CALLERS:
+                    if caller.file == callers.GATE or caller.file not in after or not callers.is_generated(root / callers.DIRECTORY / caller.file):
+                        continue
+                    each = callers.described(caller.file, after[caller.file])
+                    if each is None:
+                        continue
+                    for text in (after[caller.file].removeprefix(f"{callers.NOTE}\n"), f"on: [push, pull_request]\nname: '{each.name}'   # its own\n"):
+                        with self.subTest(app=fixture.name, file=caller.file, text=text[:20]):
+                            take_over(root, caller.file)
+                            more = {"cancel-groups": caller.group, "gate-ignored": each.name if each.name == callers.SCREENSHOTS else None}
+                            for key, value in more.items():
+                                if value is not None:
+                                    add(root, key, value)
+                            write(root, f".github/workflows/{caller.file}", text)
+                            self.assertEqual(run("--root", str(root))[0], 0)
+                            before = files(root)
+                            self.assertEqual({**before, caller.file: ""}, {**after, caller.file: ""})
+                            write(root, "pyproject.toml", settings)
+                            self.assertEqual(run("--root", str(root))[1].splitlines()[:-1], [f".github/workflows/{caller.file}: replaced"])
+                            self.assertEqual(files(root), after)
+                            moved.add(caller.file)
+            started = {path.name for path in callers.TEMPLATES.iterdir() if re.search(r"^  pull_request:", path.read_text(encoding="utf-8"), re.MULTILINE)}
+            self.assertEqual(moved, started)
+            self.assertLessEqual({"made-up.yml", callers.CANCEL}, moved)
+
+    def test_a_required_name_that_would_never_come_is_refused(self) -> None:
+        ci = "name: CI\non:\n  pull_request:\n    branches: [main]\n"
+        required = 'gate-required = ["CI"]\n'
+        cases = {
+            "no pull request starts a workflow of that name": [
+                self.made(required), self.made(required, ci=ci.replace("CI", "Ci")), self.made(required, ci=ci.replace("pull_request", "push")),
+                self.made(required, ci="name: CI\non: [push, pull_request_target]\n")],
+            "ci.yml has a path filter": [
+                self.made(required, ci=f"{ci}    paths: [src/**]\n"), self.made(required, ci=f"{ci}    paths-ignore:\n      - docs/**\n"),
+                self.made(required, ci="name: CI\non:\n  pull_request: {branches: [main], 'paths': [src/**]}\n"),
+                self.made(required, ci="name: CI\non: {push: {}, pull_request: {paths-ignore: [docs/**]}}\n")],
+            "it ignores that workflow's runs": [self.made(f'{required}gate-ignored = ["CI"]\n', ci=ci)],
+        }
+        for words, roots in cases.items():
+            for root in roots:
+                self.refused(root, ".github/workflows/merge-gate.yml: requires 'CI', but ", words, "[tool.fleet.workflows]")
+        for name in callers.NEVER_COUNTED:
+            self.refused(self.made(f'gate-required = ["{name}"]\n'), f"requires {name!r}, but it ignores that workflow's runs")
+        fine = self.made(required, ci=f"{ci}  push:\n    paths: [src/**]\n")
+        self.assertEqual(run("--root", str(fine))[0], 0)
+        self.assertEqual((listens(fine), requires(fine)[-1]), (["CI"], "CI"))
+
+    def test_the_names_every_gate_requires_are_held_to_the_same(self) -> None:
+        for name, file in callers.REQUIRED.items():
+            good, key = f"name: {name}\non: pull_request\n", file.removesuffix(".yml")
+            filtered = f"name: {name}\non:\n  pull_request:\n    paths: [src/**]\n"
+            start = f".github/workflows/merge-gate.yml: requires {name!r}, but "
+            self.refused(self.made(f'gate-required = ["{name}"]\n'), start, "no pull request starts a workflow of that name")
+            self.refused(self.made(f'gate-ignored = ["{name}"]\n', **{key: good}), start, "it ignores that workflow's runs")
+            self.refused(self.made(**{key: good.replace("pull_request", "push")}), start, f"from {file}")
+            self.refused(self.made(**{key: good.replace(name, "Another")}), start, f"from {file}")
+            self.refused(self.made(**{key: filtered}), start, f"{file} has a path filter")
+            self.refused(self.made(other=filtered), start, "other.yml has a path filter")
+            root = self.made(f'gate-required = ["{name}"]\n', **{key: good})
+            self.assertEqual(run("--root", str(root))[0], 0)
+            self.assertEqual((listens(root), requires(root)), ([name], [*callers.REQUIRED, callers.CODEQL]))
+        self.refused(self.made('gate-ignored = ["CodeQL"]\n'), "requires 'CodeQL', but it ignores that workflow's runs")
+        self.refused(self.made(codeql="name: CodeQL\non:\n  pull_request:\n    paths: [src/**]\n"), "requires 'CodeQL', but codeql.yml has a path filter")
+        self.assertEqual(run("--root", str(self.made('gate-required = ["CodeQL"]\n')))[0], 0)
+
+    def test_an_own_file_that_cant_be_read_stops_it(self) -> None:
+        cases = {
+            "has no `name:`": ("on: pull_request\n", "name:\non: pull_request\n", "name: |\n  CI\non: pull_request\n",
+                              "- name: CI\n", "", "jobs:\n  ci:\n    name: CI\n"),
+            "its `name:`, ": ("name: CI (fast)\non: pull_request\n", "name: CI|.*\non: pull_request\n", "name: 'CI '\non: pull_request\n", "name: null\non: pull_request\n",
+                             "name: ${{ github.ref }}\non: pull_request\n", "name: CI.\non: push\n", 'name: "C\\x49"\non: pull_request\n', "name: CIé\non: push\n"),
+            "its `on:` is missing or can't be read": (
+                "name: CI\n", "name: CI\non:\n", "name: CI\non: []\n", "name: CI\non: |\n  pull_request\n", "name: CI\non:\n  - pull_request:\n      paths: [x]\n",
+                "name: CI\non:\n  pull_request: |\n    paths\n", "name: CI\non:\n  pull_request: main\n", "name: CI\non:\n  pull_request:\n    - main\n",
+                "name: CI\non: {pull_request: [main]}\n", "name: CI\nOn: pull_request\n"),
+            "line ": ("name: CI\non:\n\tpull_request:\n", "name: CI\non: *events\n", "name: CI\non:\n  <<: *events\n", "name: CI\non: [push,\n  pull_request]\n",
+                      "name: [CI, x\non: pull_request\n", "name: CI\non: push\non: pull_request\n", "%YAML 1.2\n---\nname: CI\non: push\n", "name: CI\non: push\n---\nname: CI\non: pull_request\n"),
+        }
+        for words, texts in cases.items():
+            for text in texts:
+                with self.subTest(text=text):
+                    self.refused(self.made(ci=text), ".github/workflows/ci.yml: ", words)
+        for broken in (b"\xff", b"name: CI\non: pull_request   # \xe9\n"):
+            root = self.made(ci=OWN)
+            (root / callers.DIRECTORY / "ci.yml").write_bytes(broken)
+            self.refused(root, ".github/workflows/ci.yml: can't be read as UTF-8 text")
+        root = self.made(ci=OWN)
+        (root / callers.DIRECTORY / "ci.yml").unlink()
+        (root / callers.DIRECTORY / "ci.yml").symlink_to("nowhere.yml")
+        self.assertEqual(run("--root", str(root)), (1, "", ".github/workflows/ci.yml: can't be read as UTF-8 text\n"))
+
+    def test_every_unreadable_file_is_named_at_once(self) -> None:
+        root = self.made(a="on: push\n", b=OWN, c="name: C\n")
+        for check in ((), ("--check",)):
+            code, out, err = run("--root", str(root), *check)
+            self.assertEqual((code, out, [line.split(": ")[0] for line in err.splitlines()]), (1, "", [".github/workflows/a.yml", ".github/workflows/c.yml"]))
+
+    def test_a_check_names_the_gates_problems_beside_the_others(self) -> None:
+        root = self.made(ci="on: push\n")
+        write(root, ".github/workflows/more.yml", "on: push\n")
+        problems = callers.check(root)
+        self.assertEqual([problem.split(": ")[0] for problem in problems], [".github/workflows/more.yml", ".github/workflows/ci.yml"])
+        self.assertEqual(run("--check", "--root", str(root)), (1, "", "".join(f"{problem}\n" for problem in problems)))
+
+    def test_each_way_to_write_a_trigger_is_read(self) -> None:
+        for on, filtered in (("pull_request", False), ("[push, pull_request]", False), ("\n  - push\n  - pull_request", False), ("{pull_request: {types: [opened]}}", False),
+                             ("\n  pull_request:", False), ("\n  pull_request: {}", False), ("\n  pull_request: null   # every one", False),
+                             ("\n  'pull_request':\n    branches: [main]", False), ("\n  pull_request:\n    \"paths\":\n      - x", True), ("{pull_request: {paths: [x]}}", True),
+                             ("\n  push:\n    paths: [x]\n  pull_request:", False), ("push", None), ("pull_request_target", None), ("\n  workflow_call:\n    inputs: {}", None)):
+            with self.subTest(on=on):
+                each = callers.described("x.yml", f"name: X\non: {on}\n")
+                self.assertEqual(None if each is None else each.filtered, filtered)
+
+    def test_two_workflows_of_one_name_are_refused(self) -> None:
+        both = "name: CI\non: pull_request\n"
+        self.refused(self.made(a=both, b=both), ".github/workflows/b.yml: has the `name:` of .github/workflows/a.yml, 'CI'")
+        self.refused(self.made('cancel-groups = ["a-{0}"]\n', mine=both.replace("CI", "Cancel runs on close")), ".github/workflows/mine.yml: has the `name:` of",
+                     callers.CANCEL)
+        self.assertEqual(run("--root", str(self.made(a=both, b=both.replace("pull_request", "push"))))[0], 0)
+
+    def test_a_name_is_text_in_both_lists(self) -> None:
+        names = ("on", "true", "No", "3D checks", "iOS")
+        root = self.made(f"gate-required = [{', '.join(f'{chr(34)}{name}{chr(34)}' for name in names)}]\n",
+                         **{f"w{index}": f"name: {name}\non: pull_request\n" for index, name in enumerate(names)})
+        self.assertEqual(run("--root", str(root))[0], 0)
+        text = files(root)[callers.GATE]
+        for name in names:
+            self.assertIn(f'      - "{name}"\n', text)
+            self.assertIn(f"\n        {name}\n", text)
+
+    def test_an_app_that_owns_its_gate_is_asked_nothing_about_it(self) -> None:
+        root = app(self, with_own(["merge-gate.yml", "odd.yml"]) + 'gate-required = ["CI"]\n')
+        write(root, ".github/workflows/merge-gate.yml", "name: Merge gate\non:\n  check_suite:\n")
+        write(root, ".github/workflows/odd.yml", "on: pull_request\n")
+        self.assertEqual(run("--root", str(root)), (0, mock.ANY, ""))
+        self.assertEqual(run("--check", "--root", str(root)), (0, mock.ANY, ""))
+
+    def test_an_app_with_nothing_to_listen_to_or_cancel_gets_files_github_can_run(self) -> None:
+        root = app(self)
+        self.assertEqual(run("--root", str(root))[0], 0)
+        self.assertEqual([*mapping(workflow(root / callers.DIRECTORY / callers.GATE)["on"])], ["check_suite", "workflow_dispatch"])
+        self.assertNotIn(callers.CANCEL, files(root))
+        write(root, "pyproject.toml", f'{SETTINGS}cancel-groups = ["verify-{{0}}"]\n')
+        self.assertIn(f"{callers.CANCEL}: wrote\n", run("--root", str(root))[1])
+        self.assertEqual(groups(root), ["verify-{0}"])
+
+    def test_the_cancelled_groups_of_each_app(self) -> None:
+        cancels = {
+            "runway": ["docker-image-refs/pull/{0}/merge", "security-refs/pull/{0}/merge", "verify-{0}"],
+            "waypoint": ["docker-image-refs/pull/{0}/merge", "security-refs/pull/{0}/merge"],
+            "darkroom": ["ci-refs/pull/{0}/merge", "control-smoke-{0}", "docker-refs/pull/{0}/merge", "security-refs/pull/{0}/merge"],
+        }
+        for root in APPS:
+            self.assertEqual(groups(root), cancels[root.name])
+        with templates(self, {"made-up.yml": MADE_UP, "another.yml": MADE_UP.replace("Made up", "Another")}, group="made-up-{0}"):
+            root = app(self, f'{SETTINGS}cancel-groups = ["verify-{{0}}", "made-up-{{0}}", "a-{{0}}", "a-{{0}}"]\n')
+            self.assertEqual(run("--root", str(root))[0], 0)
+            self.assertEqual(groups(root), ["a-{0}", "made-up-{0}", "verify-{0}"])
+
+    def test_each_group_is_the_one_its_file_has(self) -> None:
+        number = {"github.ref": "refs/pull/12/merge", "github.event.pull_request.number": "12", "github.event.pull_request.number || github.ref": "12"}
+        grouped = MADE_UP.replace("permissions: {}\n", "permissions: {}\n\nconcurrency:\n  group: made-up-${{ github.ref }}\n", 1)
+        with templates(self, {"made-up.yml": grouped}, group="made-up-refs/pull/{0}/merge"):
+            for fixture in APPS:
+                root = copy(self, fixture, repository=False)
+                self.assertEqual(run("--root", str(root))[0], 0)
+                for caller in callers.CALLERS:
+                    path = root / callers.DIRECTORY / caller.file
+                    if not path.is_file() or not callers.is_generated(path):
+                        continue
+                    with self.subTest(app=fixture.name, file=caller.file):
+                        group = mapping(workflow(path).get("concurrency")).get("group")
+                        if callers.described(caller.file, path.read_text(encoding="utf-8")) is None or group is None:
+                            self.assertIsNone(caller.group)
+                            continue
+                        joined = re.sub(r"\$\{\{ (.*?) \}\}", lambda found: number[found[1]], str(group))
+                        assert caller.group is not None, "a closed pull request's run would go on"
+                        self.assertEqual(joined, caller.group.replace("{0}", "12"))
+                        self.assertIn(caller.group, groups(root))
+
+    def test_both_files_are_the_documented_callers(self) -> None:
+        given: dict[str, dict[str, Node]] = {callers.CANCEL: {}, callers.GATE: {
+            "require-codex-review": "true", "automerge-fleet-bumps": "true", "after-merge-workflows": "docker.yml security.yml fleet-sync.yml"}}
+
+        def without_settings(text: str) -> tuple[dict[str, Node], dict[str, Node], list[str]]:
+            tree = mapping(parse(text))
+            mapping(mapping(tree["on"]).get("workflow_run")).pop("workflows", None)
+            (job,) = mapping(tree["jobs"]).values()
+            mapping(job).pop("uses")
+            values = mapping(mapping(job).pop("with"))
+            return tree, {key: value for key, value in values.items() if key not in ("groups", "ignored-workflows", "runs-on")}, \
+                re.findall(r"^    if: >-\n(?:      .*\n)+", text, re.MULTILINE)
+
+        for name, constants in given.items():
+            (documented,) = [text for _, text in snippets() if f"uses: AnthonyPluth/fleet/.github/workflows/{name}@" in text]
+            tree, values, condition = without_settings(documented)
+            for root in APPS:
+                with self.subTest(app=root.name, file=name):
+                    self.assertEqual(without_settings(files(root)[name]), (tree, {**values, **constants}, condition))
+
+    def test_the_constants_are_the_templates_and_the_scripts(self) -> None:
+        self.assertEqual(requires(APPS[0]), [*callers.REQUIRED, callers.CODEQL])
+        script = (ROOT / ".github" / "scripts" / "merge-gate.sh").read_text(encoding="utf-8")
+        self.assertIn(f'IGNORED_WORKFLOWS="^({"|".join(callers.NEVER_COUNTED)}${{IGNORED_WORKFLOWS:+|$IGNORED_WORKFLOWS}})$"', script)
+
+    def test_the_script_waits_for_every_required_name_and_counts_the_rest(self) -> None:
+        for root in APPS:
+            names = [name for name in requires(root) if name != callers.CODEQL]
+            inputs = {"REQUIRED_WORKFLOWS": "\n".join(requires(root)), "IGNORED_WORKFLOWS": str(passed(root).get("ignored-workflows", ""))}
+            runs = [codeql_run(), *(workflow_run(name) for name in names)]
+            gate = MergeGate(self)
+            gate.runs(runs)
+            self.assertEqual(gate.run(**inputs).posted, [("success", "Every check passed")])
+            for name in names:
+                with self.subTest(app=root.name, missing=name):
+                    gate.runs([each for each in runs if each["name"] != name])
+                    self.assertEqual(gate.run(**inputs).posted, [("pending", f"Waiting for: {name} (not started)")])
+            for name in listens(root):
+                with self.subTest(app=root.name, failed=name):
+                    gate.runs([*(each for each in runs if each["name"] != name), workflow_run(name, conclusion="failure")])
+                    self.assertEqual(gate.run(**inputs).posted, [("failure", f"Failed: {name} (failure)")])
+
+
 class Interface(unittest.TestCase):
     def test_the_note_is_the_first_line_and_names_no_version(self) -> None:
         self.assertNotRegex(callers.NOTE, r"v\d|[0-9a-f]{40}|\n")
@@ -556,17 +839,50 @@ class Interface(unittest.TestCase):
                 callers.render(root, config.load(root), pin)
 
 
+def passed(root: Path) -> dict[str, Node]:
+    return mapping(mapping(mapping(workflow(root / callers.DIRECTORY / callers.GATE)["jobs"])["gate"])["with"])
+
+
+def listens(root: Path) -> list[str]:
+    trigger = mapping(mapping(workflow(root / callers.DIRECTORY / callers.GATE)["on"]).get("workflow_run"))
+    return [str(name) for name in trigger.get("workflows", [])]
+
+
+def requires(root: Path) -> list[str]:
+    text = (root / callers.DIRECTORY / callers.GATE).read_text(encoding="utf-8")
+    (block,) = re.findall(r"^      required-workflows: \|\n((?:        .*\n)+)", text, re.MULTILINE)
+    return [line.strip() for line in block.splitlines()]
+
+
+def groups(root: Path) -> list[str]:
+    job = mapping(mapping(workflow(root / callers.DIRECTORY / callers.CANCEL)["jobs"])["cancel"])
+    read = json.loads(str(mapping(job["with"])["groups"]))
+    return [str(group) for group in read]
+
+
+def add(root: Path, key: str, value: str) -> None:
+    settings = (root / "pyproject.toml").read_text(encoding="utf-8")
+    line = f'{key} = ["{value}", '
+    write(root, "pyproject.toml", settings.replace(f"{key} = [", line, 1) if f"{key} = [" in settings
+          else settings.replace(SETTINGS, f"{SETTINGS}{line}]\n", 1))
+
+
+def take_over(root: Path, name: str) -> None:
+    settings = (root / "pyproject.toml").read_text(encoding="utf-8")
+    write(root, "pyproject.toml", settings.replace("own = [\n", f'own = [\n    "{name}",\n', 1))
+
+
 def with_own(names: list[str]) -> str:
     return f"{SETTINGS}own = [{', '.join(f'{chr(34)}{name}{chr(34)}' for name in names)}]\n"
 
 
 @contextlib.contextmanager
-def templates(test: unittest.TestCase, more: dict[str, str], table: str | None = None) -> Iterator[None]:
+def templates(test: unittest.TestCase, more: dict[str, str], table: str | None = None, group: str | None = None) -> Iterator[None]:
     directory = temporary(test) / "workflow_templates"
     shutil.copytree(callers.TEMPLATES, directory)
     for name, text in more.items():
         write(directory, name, text)
-    listed = (*callers.CALLERS, *(callers.Caller(name, table) for name in more))
+    listed = (*callers.CALLERS, *(callers.Caller(name, table, group) for name in more))
     with mock.patch.multiple(callers, TEMPLATES=directory, CALLERS=listed):
         yield
 
