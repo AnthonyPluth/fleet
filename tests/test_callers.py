@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from consumers import FIXTURES, RUNWAY, WAYPOINT, copy, state, temporary, write
+from test_caller_settings import ACCEPTED, required
 from test_checks_workflows import ROOT, snippets
 from test_merge_gate_threads_caller import zizmor
 
@@ -254,10 +255,9 @@ class Command(unittest.TestCase):
         before = state(root)
         self.assertEqual(run("--root", str(root))[0], 0)
         self.assertEqual(state(root), before)
-        own = config.load(root).section("workflows")["own"]
         cases: dict[str, tuple[str, Callable[[], object]]] = {
             "preview.yml": ("names a file that isn't there", lambda: (root / ".github/workflows/preview.yml").unlink()),
-            "agent-task.yml": ("starts with the generated note", lambda: write(root, "pyproject.toml", with_own([*own, "agent-task.yml"]))),
+            "agent-task.yml": ("starts with the generated note", lambda: take_over(root, "agent-task.yml")),
             "more.yaml": ("neither generated nor in [tool.fleet.workflows] `own`", lambda: write(root, ".github/workflows/more.yaml", "name: More\n")),
         }
         for name, (words, change) in cases.items():
@@ -285,8 +285,7 @@ class Command(unittest.TestCase):
 
     def test_a_file_taken_over_is_the_apps(self) -> None:
         root = copy(self, APPS[2], repository=False)
-        own = config.load(root).section("workflows")["own"]
-        write(root, "pyproject.toml", with_own([*own, "agent-task.yml"]))
+        take_over(root, "agent-task.yml")
         text = (root / TASK).read_text(encoding="utf-8").removeprefix(f"{callers.NOTE}\n").replace("opus", "sonnet")
         write(root, TASK, text)
         before = state(root)
@@ -504,7 +503,7 @@ class Templates(unittest.TestCase):
             with self.subTest(template=caller.file):
                 self.assertNotRegex(text, r"(?m)^\s*(?:-\s*)?(?:steps|run|runs-on):(?! %%runs-on%%$)")
                 for line in text.splitlines():
-                    if "uses:" in line:
+                    if re.search(r"\buses:", line):
                         self.assertRegex(line, r"\A    uses: (?:AnthonyPluth/fleet/\.github/workflows/[a-z-]+\.yml@%%pin%%|\./\.github/workflows/%%[a-z-]+%%)\Z")
 
     def test_no_setting_changes_more_than_its_value(self) -> None:
@@ -523,7 +522,7 @@ class Templates(unittest.TestCase):
     def test_the_runner_variable_reaches_every_call_that_takes_it(self) -> None:
         documented = {match[1] for _, text in snippets() for match in re.finditer(r"^      runs-on: (.*)$", text, re.MULTILINE)}
         (expression,) = documented
-        tables = "".join(f"[tool.fleet.{caller.table}]\n" for caller in callers.CALLERS if caller.table is not None)
+        tables = "".join(f"[tool.fleet.{table}]\n{required(table)}" for table in sorted({caller.table for caller in callers.CALLERS if caller.table}))
         takes = 0
         with templates(self, {"made-up.yml": MADE_UP}):
             for variable in (None, "RUNS_ON", "MY_RUNNERS"):
@@ -541,6 +540,148 @@ class Templates(unittest.TestCase):
         self.assertGreaterEqual(takes, 2)
 
 
+class Documented(unittest.TestCase):
+    def documented(self, called: str) -> dict[str, Node]:
+        (text,) = (text for _, text in snippets() if f"/.github/workflows/{called}@" in text)
+        return mapping(parse(text))
+
+    def without_values(self, tree: dict[str, Node]) -> dict[str, Node]:
+        for job in mapping(tree["jobs"]).values():
+            mapping(job).pop("with")
+            mapping(job).pop("uses")
+        return tree
+
+    def everything(self) -> str:
+        tables = ["[tool.fleet.verification]\n"]
+        for table in ("review", "security"):
+            values = {key: f"[{chr(34)}{ACCEPTED[key]}{chr(34)}]" if kind.several else f"{chr(34)}{ACCEPTED[key]}{chr(34)}"
+                      for key, kind in caller_settings.TABLES[table].items()} | dict.fromkeys(caller_settings.SWITCHES.get(table, ()), "true")
+            tables.append(f"[tool.fleet.{table}]\n" + "".join(f"{key} = {value}\n" for key, value in values.items()))
+        return f'{SETTINGS}runner-variable = "RUNS_ON"\n{"".join(tables)}'
+
+    def test_only_the_inputs_differ_from_the_documented_callers_whatever_is_set(self) -> None:
+        most = app(self, self.everything())
+        self.assertEqual(run("--root", str(most))[0], 0)
+        for name in ("agent-review.yml", "security.yml"):
+            ((_, job),) = mapping(workflow(most / callers.DIRECTORY / name)["jobs"]).items()
+            self.assertLessEqual({*mapping(mapping(job)["with"])}, {*inputs_of(name)})
+            for root in (*APPS, most):
+                with self.subTest(file=name, app=root.name):
+                    self.assertEqual(self.without_values(workflow(root / callers.DIRECTORY / name)), self.without_values(self.documented(name)))
+
+
+class Review(unittest.TestCase):
+    NAME = "agent-review.yml"
+
+    def job(self, root: Path) -> dict[str, Node]:
+        ((name, job),) = mapping(workflow(root / callers.DIRECTORY / self.NAME)["jobs"]).items()
+        self.assertEqual(name, "review")
+        return mapping(job)
+
+    def lines(self, root: Path, key: str) -> list[str]:
+        text = (root / callers.DIRECTORY / self.NAME).read_text(encoding="utf-8")
+        found = re.search(rf"^      {key}: \|\n((?:        \S.*\n)+)", text, re.MULTILINE)
+        return [line.strip() for line in found[1].splitlines()] if found else []
+
+    def test_the_review_is_the_documented_one(self) -> None:
+        (documented,) = (text for _, text in snippets() if f"/.github/workflows/{self.NAME}@" in text)
+        block = re.compile(r"^    if: >-\n.*?^    uses: ", re.MULTILINE | re.DOTALL)
+        (written,) = block.findall((callers.TEMPLATES / self.NAME).read_text(encoding="utf-8"))
+        (shown,) = block.findall(documented)
+        for text in (written, shown):
+            self.assertIn("    concurrency:\n      group: agent-review-pr-${{ github.event.pull_request.number }}-", text)
+        self.assertEqual(without_comments(written), without_comments(shown))
+
+    def test_it_starts_and_may_do_no_more_than_the_callers_it_replaces(self) -> None:
+        for root in APPS:
+            with self.subTest(app=root.name):
+                tree = workflow(root / callers.DIRECTORY / self.NAME)
+                self.assertEqual(tree["on"], {"pull_request_target": {
+                    "branches": "[main]", "types": "[opened, synchronize, reopened, ready_for_review, labeled, unlabeled]"}})
+                self.assertEqual(tree["permissions"], "{}")
+                job = self.job(root)
+                self.assertEqual(job["permissions"], {"contents": "read", "pull-requests": "write", "statuses": "write", "actions": "write"})
+                self.assertEqual(job["secrets"], {name: f"${{{{ secrets.{name} }}}}" for name in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")})
+                self.assertEqual({*job}, {"if", "concurrency", "permissions", "uses", "with", "secrets"})
+
+    def test_each_apps_files_and_paths(self) -> None:
+        generated = {"runway": ["docs/src/content/docs/contributing/feature-map.md", "tests/fixtures/forecast_golden.json"],
+                     "waypoint": ["docs/src/content/docs/contributing/feature-map.md"], "darkroom": []}
+        for root in APPS:
+            with self.subTest(app=root.name):
+                self.assertEqual(self.lines(root, "generated"), ["docs/openapi.json", "frontend/src/lib/api-types.ts", "docs/feature-map.json",
+                                                                 *generated[root.name]])
+                self.assertEqual(self.lines(root, "second-review-paths"), config.load(root).section("review")["second-review-paths"])
+                self.assertEqual({*mapping(self.job(root)["with"])}, {"generated", "budget-usd", "max-turns", "second-review-paths"})
+
+    def test_the_review_reads_the_record_where_the_app_keeps_one(self) -> None:
+        for tables, given in (("", None), ("[tool.fleet.verification]\n", "true"), ("[tool.fleet.verification]\nrequired = false\n", "true")):
+            with self.subTest(tables=tables):
+                root = app(self, SETTINGS + tables)
+                self.assertEqual(run("--root", str(root))[0], 0)
+                inputs = mapping(self.job(root)["with"])
+                self.assertEqual(inputs.get("verification"), given)
+                self.assertNotIn("second-review-paths", inputs)
+                self.assertEqual(len(self.lines(root, "generated")), 3)
+
+    def test_no_setting_can_drop_a_path_that_is_always_risky(self) -> None:
+        self.assertNotIn("second-review-always", (callers.TEMPLATES / self.NAME).read_text(encoding="utf-8"))
+        root = app(self, f'{SETTINGS}[tool.fleet.review]\nsecond-review-always = ["docs/**"]\n')
+        self.assertEqual(run("--root", str(root))[0], 2)
+
+
+class Scans(unittest.TestCase):
+    PATHS = '[tool.fleet.security]\ncode-paths = ["app/"]\nsemgrep-paths = ["app/"]\n'
+
+    def given(self, root: Path) -> dict[str, Node]:
+        ((name, job),) = mapping(workflow(root / callers.DIRECTORY / "security.yml")["jobs"]).items()
+        self.assertEqual(name, "scans")
+        return mapping(mapping(job)["with"])
+
+    def rendered(self, settings: str) -> dict[str, Node]:
+        root = app(self, SETTINGS + settings)
+        self.assertEqual(run("--root", str(root))[0], 0)
+        return self.given(root)
+
+    def test_darkrooms_scans_are_one_call(self) -> None:
+        self.assertEqual(self.given(APPS[2]), {
+            "code-paths": r"^(darkroom/|darkroom_browser/|darkroom_init/|frontend/src/|\.semgrep/|run\.py$|with_secrets\.py$)",
+            "semgrep-paths": "darkroom darkroom_browser darkroom_init run.py with_secrets.py frontend/src",
+            "web-dirs": "frontend",
+            "image-paths": r"^(Dockerfile$|\.dockerignore$|pyproject\.toml$|poetry\.lock$|deploy/single/requirements\.txt$|deploy/browser/smoke\.sh$)",
+            "trivy-image-ignore-file": ".trivyignore.yaml", "sarif-upload": "false", "scorecard": "false"})
+
+    def test_the_other_apps_scans_keep_every_default(self) -> None:
+        image = r"^(Dockerfile$|\.dockerignore$|pyproject\.toml$|poetry\.lock$)"
+        self.assertEqual(self.given(APPS[0]), {
+            "code-paths": r"^(runway/|frontend/src/|ios/Runway/StoreEngine/|\.semgrep/|with_secrets\.py$)",
+            "semgrep-paths": "runway run.py with_secrets.py frontend/src ios/Runway/StoreEngine", "web-dirs": "frontend", "image-paths": image})
+        self.assertEqual(self.given(APPS[1]), {
+            "code-paths": (r"^(waypoint/|frontend/src/|\.semgrep/|run\.py$|with_secrets\.py$|frontend/index\.html$|frontend/package\.json$|"
+                           r"pyproject\.toml$)"),
+            "semgrep-paths": "waypoint run.py with_secrets.py frontend/src frontend/index.html frontend/package.json pyproject.toml",
+            "web-dirs": "frontend", "image-paths": image, "runs-on": callers.runner("RUNS_ON")})
+
+    def test_either_answer_on_scan_findings_is_a_setting(self) -> None:
+        plain = self.rendered(self.PATHS)
+        self.assertEqual({*plain}, {"code-paths", "semgrep-paths", "web-dirs", "image-paths"})
+        for settings, added in (("sarif-upload = false", {"sarif-upload": "false"}), ("fail-on-findings = true", {"fail-on-findings": "true"}),
+                                ("scorecard = false", {"scorecard": "false"}),
+                                ("sarif-upload = true\nfail-on-findings = true\nscorecard = true",
+                                 {"sarif-upload": "true", "fail-on-findings": "true", "scorecard": "true"})):
+            with self.subTest(settings=settings):
+                self.assertEqual(self.rendered(f"{self.PATHS}{settings}\n"), {**plain, **added})
+
+    def test_a_path_that_looks_like_another_kind_of_value_stays_a_path(self) -> None:
+        for path in ("null", "true", "on", "1.0", "0x10", "1_000", "2027-01-01"):
+            root = app(self, f'{SETTINGS}[tool.fleet.security]\ncode-paths = ["{path}"]\nsemgrep-paths = ["{path}"]\nimage-ignore-file = "{path}"\n')
+            self.assertEqual(run("--root", str(root))[0], 0)
+            text = (root / callers.DIRECTORY / "security.yml").read_text(encoding="utf-8")
+            with self.subTest(path=path):
+                self.assertIn(f'      semgrep-paths: "{path}"\n', text)
+                self.assertIn(f'      trivy-image-ignore-file: "{path}"\n', text)
+
+
 class Interface(unittest.TestCase):
     def test_the_note_is_the_first_line_and_names_no_version(self) -> None:
         self.assertNotRegex(callers.NOTE, r"v\d|[0-9a-f]{40}|\n")
@@ -556,8 +697,17 @@ class Interface(unittest.TestCase):
                 callers.render(root, config.load(root), pin)
 
 
+def without_comments(text: str) -> list[str]:
+    return [re.sub(r" +# .*", "", line) for line in text.splitlines()]
+
+
 def with_own(names: list[str]) -> str:
     return f"{SETTINGS}own = [{', '.join(f'{chr(34)}{name}{chr(34)}' for name in names)}]\n"
+
+
+def take_over(root: Path, name: str) -> None:
+    settings = (root / "pyproject.toml").read_text(encoding="utf-8")
+    write(root, "pyproject.toml", settings.replace("own = [\n", f'own = [\n    "{name}",\n', 1))
 
 
 @contextlib.contextmanager

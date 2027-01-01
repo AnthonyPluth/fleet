@@ -538,6 +538,8 @@ Waypoint sets no `[tool.fleet.verification]`, so neither the verification check 
 | `[tool.fleet.coverage]` | `fleet coverage-floor` | `overall`: the floor for the whole report; `modules`: path prefix to floor, for each module with statements (the longest matching prefix wins). |
 | `[tool.fleet.ci]` | `fleet ci-changes` | Which files can affect which half of the app's checks: `web-only`, `backend-only`, `web-also`, `web-affected-tests`, `web-tests-all`, `docs-tests` and `not-docs` ([What a change runs](#what-a-change-runs)). |
 | `[tool.fleet.workflows]` | `fleet workflows` | `own`: the app's own workflow files, which fleet never writes; `runner-variable`: the repository variable that names the app's runners ([Generated callers](#generated-callers)). The table's presence turns the generated callers on. |
+| `[tool.fleet.review]` | `fleet workflows` | What `agent-review.yml` passes: `generated` and `second-review-paths` ([The review's settings](#the-reviews-settings)). |
+| `[tool.fleet.security]` | `fleet workflows` | Makes `security.yml`: `code-paths`, `semgrep-paths`, `image-paths`, `image-ignore-file`, `sarif-upload`, `fail-on-findings` and `scorecard` ([The scans' settings](#the-scans-settings)). |
 | `[tool.fleet.prepush]` | `fleet prepush` | `commands`: the app's own fast checks, each a shell command run with `sh -c` from the app's root, after `fleet checks` and `fleet drift` ([Before pushing](#before-pushing)); none by default. |
 
 The workflow conventions check runs wherever `.github/workflows/` or `.github/actions/` exists: bash as each workflow's default shell, except in a caller whose every job calls a reusable workflow (`uses:` and no `steps:`), which runs no shell of its own, every action pinned by its commit SHA with its version in a comment (an action of the repository's own, `./<path>` or `$/<path>`, has no pin, and `$/` takes no ref), `gh api ... per_page=` with `--paginate`, no `runner`, `steps`, `job` or `env` expression in a workflow's or job's `env:`, every event under `on:` one GitHub Actions has (an `on:` the check can't read is reported), and every job's `runs-on:` either fleet's `vars.RUNS_ON` line (`fleet_tools/checks/workflows.py`) or `runs-on: ubuntu-latest   # hosted: <why it needs GitHub's runners>`; a job that only macOS can build (an iPhone app's Xcode build) may instead use a pinned `runs-on: macos-<number>   # hosted: <why>`, or a pinned `runs-on: xcode-<number>   # hosted: <why>`, never `macos-latest`, `xcode-latest` or a larger runner (`macos-15-xlarge`, `xcode-27-xlarge`); the number is ASCII digits only. `xcode-<number>` is a GitHub-hosted runner label: as of 2026-11-18 the [actions/runner-images README](https://github.com/actions/runner-images/blob/main/README.md) lists the row "Xcode 27 | arm64 | `xcode-27` or `xcode-27-xlarge`", linking [images/macos/xcode-27-arm64-Readme.md](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md). It is allowed for an iPhone app that needs a newer SDK than the `macos-<number>` images carry ([#148](https://github.com/AnthonyPluth/fleet/issues/148)). GitHub's standard macOS runners are free for a public repository and cost ten times a Linux minute in a private one. A `runs-on` under `with:` is a reusable workflow's input, which the check leaves alone, so the callers below pass as written.
@@ -555,12 +557,13 @@ runner-variable = "RUNS_ON"
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `own` | none | The app's own files in `.github/workflows/`, by name. fleet never writes or deletes one, even where it has a template for it. |
-| `runner-variable` | none | The repository variable that names the app's runners, as JSON. A call of a workflow with a `runs-on` input then passes it, and `"ubuntu-latest"` for Dependabot's and forks' pull requests, as the callers in this guide do with `RUNS_ON`. Without the key no call passes `runs-on`. None of the files below calls such a workflow. |
+| `runner-variable` | none | The repository variable that names the app's runners, as JSON. A call of a workflow with a `runs-on` input then passes it, and `"ubuntu-latest"` for Dependabot's and forks' pull requests, as the callers in this guide do with `RUNS_ON`. Without the key no call passes `runs-on`. Of the files below, `security.yml` calls such a workflow. |
 
-The table alone makes these six:
+The table alone makes these seven:
 
 | File | Calls | Runs |
 | --- | --- | --- |
+| `agent-review.yml` | [Agent review](#agent-review), as in the example there, with what [its settings](#the-reviews-settings) add | On a push to a pull request, and on the labels that matter to the review |
 | `agent-task.yml` | [Agent tasks](#agent-tasks), with `default-model: opus` and `setup: make setup` | When the owner adds the label `agent:start` to an issue |
 | `deep-scan-due.yml` | [Deep-scan reminder](#deep-scan-reminder) | On the 2nd of each quarter's first month |
 | `fleet-sync.yml` | [Content sync](#content-sync-two-pins-two-bots) | When `main`'s workflows change, and weekly |
@@ -568,13 +571,56 @@ The table alone makes these six:
 | `mining-tasks.yml` | [Ticked rows](#ticked-rows-become-agent-tasks) | When the owner edits the "Repeated review findings" issue |
 | `review-mining.yml` | [Review mining](#review-mining) | Monthly |
 
+Another table makes one more:
+
+| File | Table | Calls | Runs |
+| --- | --- | --- | --- |
+| `security.yml` | `[tool.fleet.security]` | [Security scans](#security-scans) | On a pull request, a push to `main`, and weekly |
+
 - **After a change to the settings**, run `tools/fleet workflows` and commit the result with it. The first line of each generated file says that it is one; change the settings or fleet, never the file.
 - **Every file in `.github/workflows/` is either generated or in `own`.** One that is neither stops the command before it writes anything, and so does an entry of `own` with no file.
 - **A generated file is written over whatever is there**, and deleted once no setting asks for it. Only a file that starts with the generated line is ever deleted.
 - **To take a file over**, add it to `own` and take the generated line out of it.
 - **The pin** is the one the app's workflows carry, which must agree, or `.fleet/version`'s where they carry none. Dependabot moves it from then on: `--check` reads each file at the pin it carries.
 - **`fleet sync` and `fleet drift` don't cover these files yet.** Until they do, run `tools/fleet workflows` after a sync, and `--check` to see whether anyone changed one.
-- **A setting is a value and nothing more.** The table takes these keys and no others, and a value that doesn't fit its key (a line break, a `${{`, a quote, anything outside printable ASCII) is refused before anything is written, so a setting can't add a step, a trigger, a permission or an expression.
+- **A setting is a value and nothing more.** A table takes its keys and no others, and a value that doesn't fit its key (a line break, a `${{`, a quote, anything outside printable ASCII) is refused before anything is written, so a setting can't add a step, a trigger, a permission or an expression.
+
+#### The review's settings
+
+`[tool.fleet.review]` is optional: `agent-review.yml` comes with `[tool.fleet.workflows]`, and this table adds to what it passes.
+
+```toml
+[tool.fleet.review]
+generated = ["tests/fixtures/golden.json"]
+second-review-paths = ["app/oidc.py", "app/server/mcp_*.py", ".semgrep/**"]
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `generated` | none | More files for the `generated` input, each by its path: a glob is refused, since the review compares whole paths. The input always starts with `docs/openapi.json`, `frontend/src/lib/api-types.ts` and `docs/feature-map.json`. |
+| `second-review-paths` | none | The `second-review-paths` input, one glob per entry (`**` spans directories, `!` starts an exception within this list). Needs `.github/agent-review/invariants.md` in the app. One that ends in `/` or starts with it is refused: write `app/photos/**`. |
+
+An app with a `[tool.fleet.verification]` table passes `verification: true` too. There is no key for `second-review-always`, so nothing under `.github/`, a generated caller included, can leave the second review. The budget and the turns stay the repository's variables `AGENT_REVIEW_BUDGET_USD` and `AGENT_REVIEW_MAX_TURNS`.
+
+#### The scans' settings
+
+```toml
+[tool.fleet.security]
+code-paths = ["app/", "frontend/src/", ".semgrep/", "run.py"]
+semgrep-paths = ["app/", "frontend/src/", "run.py"]
+```
+
+A path is a directory when it ends in `/` and one file when it doesn't, from the repository's root, as in `[tool.fleet.ci]`.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `code-paths` | required | A change to one of these runs Semgrep. |
+| `semgrep-paths` | required | What Semgrep scans. |
+| `image-paths` | none | More paths whose change rebuilds and scans the image, after `Dockerfile`, `.dockerignore`, `pyproject.toml` and `poetry.lock`. |
+| `image-ignore-file` | none | The `trivy-image-ignore-file` input: the [accepted image findings](#accepted-image-findings). |
+| `sarif-upload`, `fail-on-findings`, `scorecard` | the workflow's | The inputs of the same names ([Security scans](#security-scans)), written only where the app sets them. |
+
+`npm audit` always covers `frontend/`. Which findings hold a merge is the app's choice: with none of the three switches, Semgrep's and Trivy's findings go to the Security tab and count only through code scanning's check runs; `fail-on-findings = true` uploads them and fails the job as well; `sarif-upload = false` fails the job and uploads nothing.
 
 ### The size of AGENTS.md
 

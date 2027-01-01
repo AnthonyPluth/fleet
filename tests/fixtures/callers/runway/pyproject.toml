@@ -4,7 +4,6 @@ version = "1.0.0"
 
 [tool.fleet.workflows]
 own = [
-    "agent-review.yml",
     "cancel-on-close.yml",
     "docker.yml",
     "docs.yml",
@@ -13,7 +12,67 @@ own = [
     "merge-gate.yml",
     "preview.yml",
     "screenshot-diff.yml",
-    "security.yml",
     "tidy-releases.yml",
     "verify.yml",
 ]
+
+[tool.fleet.review]
+generated = [
+    "docs/src/content/docs/contributing/feature-map.md",
+    "tests/fixtures/forecast_golden.json",
+]
+second-review-paths = [
+    "runway/storage/secretbox.py",
+    "runway/storage/db.py",
+    "runway/providers/plaidapi.py",
+    "runway/providers/plaid.py",
+    "runway/storage/settings_keys.py",
+    "runway/storage/env_keys.py",
+    "runway/storage/saved_keys.py",
+    "runway/storage/schema.py",
+    "runway/storage/backup.py",
+    "runway/oidc.py",
+    "runway/server/handler.py",
+    "runway/server/mcp_oauth.py",
+    "runway/server/mcp_access.py",
+    "runway/domain/notify.py",
+    "runway/domain/categorize.py",
+    "runway/domain/churn_found.py",
+    "runway/domain/merchants.py",
+    "runway/domain/retail/items.py",
+    "runway/domain/receipts.py",
+    "runway/domain/storelookup.py",
+    "runway/providers/banks.py",
+    "runway/providers/carta.py",
+    "runway/providers/carta_web.py",
+    "runway/providers/gmail.py",
+    "runway/providers/realie.py",
+    "runway/providers/webpush.py",
+    "runway/providers/simplefin.py",
+    "runway/providers/finnhub.py",
+    "runway/providers/prices.py",
+    "runway/server/sync.py",
+    "runway/server/api/connections.py",
+    "runway/server/api/equity.py",
+    "runway/server/api/investments.py",
+    "runway/server/api/keys.py",
+    "runway/server/api/mailboxes.py",
+    "runway/server/api/merchants.py",
+    "runway/server/api/networth.py",
+    "runway/server/api/notifications.py",
+    "runway/server/api/retail.py",
+    "runway/server/api/state.py",
+    "runway/server/api/storelookup.py",
+    "runway/server/api/transactions.py",
+    "runway/money.py",
+    "runway/domain/forecast.py",
+    "runway/domain/schedules.py",
+    "runway/monitoring.py",
+    "runway/tls.py",
+    ".semgrep/runway.yml",
+    "pyproject.toml",
+]
+
+[tool.fleet.security]
+code-paths = ["runway/", "frontend/src/", "ios/Runway/StoreEngine/", ".semgrep/", "with_secrets.py"]
+semgrep-paths = ["runway/", "run.py", "with_secrets.py", "frontend/src/", "ios/Runway/StoreEngine/"]

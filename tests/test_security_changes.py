@@ -3,8 +3,11 @@ import os
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+
+from fleet_tools.self_check import parse
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / ".github" / "scripts" / "security-changes.sh"
@@ -14,6 +17,21 @@ REPO = "example/app"
 ZERO = "0" * 40
 BEFORE = "a" * 40
 AFTER = "b" * 40
+IMAGE = r"^(Dockerfile|\.dockerignore|pyproject\.toml|poetry\.lock)$"
+TODAY = {
+    "runway": {"code-paths": r"^((runway|frontend/src|ios/Runway/StoreEngine|\.semgrep)/|with_secrets\.py$)", "image-paths": IMAGE},
+    "waypoint": {"code-paths": (r"^((waypoint|frontend/src|\.semgrep)/|(run\.py|with_secrets\.py|frontend/index\.html|frontend/package\.json|"
+                                r"pyproject\.toml)$)"), "image-paths": IMAGE},
+    "darkroom": {"code-paths": r"^((darkroom|darkroom_browser|darkroom_init|frontend/src|\.semgrep)/|(run|with_secrets)\.py$)",
+                 "image-paths": (r"^(Dockerfile|\.dockerignore|pyproject\.toml|poetry\.lock|deploy/single/requirements\.txt|"
+                                 r"deploy/browser/smoke\.sh)$")},
+}
+PATHS = ("%s/x.py", "%s/domain/a/b.py", "%s.py", "%s", "%ss/x.py", "x%s/x.py", "docs/%s/x.py", "%s_browser/live.py", "%s_init/x.sh", "%s_other/x.py",
+         "run.py", "xrun.py", "run.py.md", "runxpy", "tools/run.py", "with_secrets.py", "with_secrets.pyc", "with_secretsxpy", "frontend/src/x.ts",
+         "frontend/srcs/x", "frontend/src", "frontend/index.html", "frontend/index.html.bak", "frontend/package.json", "frontend/package-lock.json",
+         "app/frontend/src/x.ts", "ios/Runway/StoreEngine/engine.js", "ios/Runway/StoreEngines/x", "ios/Runway/x.swift", ".semgrep/rules.yml",
+         "xsemgrep/rules.yml", "Dockerfile", "Dockerfile.dev", "deploy/Dockerfile", ".dockerignore", "xdockerignore", "pyproject.toml", "poetry.lock",
+         "deploy/single/requirements.txt", "deploy/browser/smoke.sh", "deploy/browser/smokexsh", ".github/workflows/x.yml", "README.md")
 
 
 def files_api(files: list[str], renamed_from: list[str] | None = None) -> list[dict[str, str]]:
@@ -93,6 +111,27 @@ class AppFixturesTest(unittest.TestCase):
         for path in sorted(FIXTURES.glob("*.json")):
             for case in fixture(path.stem)["cases"]:
                 self.assertEqual(set(case["expect"]), {"code", "web_deps", "image", "workflows"}, f"{path.name}: {case['name']}")
+
+
+class GeneratedCallerTest(unittest.TestCase):
+    def generated(self, app: str) -> dict[str, str]:
+        tree: Any = parse((ROOT / "tests" / "fixtures" / "callers" / app / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8"))
+        inputs: dict[str, str] = tree["jobs"]["scans"]["with"]
+        return inputs
+
+    def test_the_scans_run_for_the_paths_they_run_for_today(self) -> None:
+        for app, today in TODAY.items():
+            paths = [path.replace("%s", app) for path in PATHS]
+            self.assertGreaterEqual(len({*paths}), 40)
+            answers = []
+            for inputs in ({**today, "web-dirs": "frontend"}, self.generated(app)):
+                with ThreadPoolExecutor(8) as pool:
+                    answers.append(list(pool.map(lambda path, inputs=inputs: Changes(self, inputs).pull_request([path]), paths)))
+            for path, before, after in zip(paths, *answers, strict=True):
+                with self.subTest(app=app, path=path):
+                    self.assertEqual(after, before)
+            for scan in ("code", "web_deps", "image", "workflows"):
+                self.assertEqual({answer[scan] for answer in answers[0]}, {True, False}, f"{app}: no path here tells {scan} from nothing")
 
 
 class EventsTest(unittest.TestCase):

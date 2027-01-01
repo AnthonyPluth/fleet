@@ -4,11 +4,55 @@ version = "1.0.0"
 
 [tool.fleet.workflows]
 own = [
-    "agent-review.yml",
     "cancel-on-close.yml",
     "ci.yml",
     "control-smoke.yml",
     "docker.yml",
     "merge-gate.yml",
-    "security.yml",
 ]
+
+[tool.fleet.review]
+second-review-paths = [
+    "darkroom/domain/dedupe.py",
+    "darkroom/domain/review.py",
+    "darkroom/domain/ingest/cleanup.py",
+    "darkroom/domain/ingest/place.py",
+    "darkroom/domain/xmp.py",
+    "darkroom/providers/exiftool.py",
+    "darkroom/storage/paths.py",
+    "darkroom/storage/secretbox.py",
+    "darkroom/oidc.py",
+    "darkroom/tls.py",
+    "darkroom/server/handler.py",
+    "darkroom/server/routes.py",
+    "darkroom/server/api/review.py",
+    "darkroom/server/api/browser_internal.py",
+    "darkroom/server/mcp_*.py",
+    "darkroom_browser/live.py",
+    "darkroom_browser/runner.py",
+    "darkroom_init/**",
+    "with_secrets.py",
+    ".semgrep/**",
+    "SECURITY.md",
+    ".trivyignore.yaml",
+    "Dockerfile*",
+    "docker-compose.yml",
+    "tools/ci_changes.py",
+    "tests/test_ci_changes.py",
+]
+
+[tool.fleet.security]
+code-paths = [
+    "darkroom/",
+    "darkroom_browser/",
+    "darkroom_init/",
+    "frontend/src/",
+    ".semgrep/",
+    "run.py",
+    "with_secrets.py",
+]
+semgrep-paths = ["darkroom/", "darkroom_browser/", "darkroom_init/", "run.py", "with_secrets.py", "frontend/src/"]
+image-paths = ["deploy/single/requirements.txt", "deploy/browser/smoke.sh"]
+image-ignore-file = ".trivyignore.yaml"
+sarif-upload = false
+scorecard = false

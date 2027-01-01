@@ -29,6 +29,7 @@ INLINE = re.compile(NAME)
 LINES = re.compile(rf"( *){NAME}")
 IF = re.compile(r"%%if ([a-z]+(?:-[a-z]+)*)%%")
 END = "%%end%%"
+IMAGE_PATHS = ("Dockerfile", ".dockerignore", "pyproject.toml", "poetry.lock")
 
 
 class CallersError(Exception):
@@ -61,12 +62,14 @@ class Caller:
 
 
 CALLERS = (
+    Caller("agent-review.yml"),
     Caller("agent-task.yml"),
     Caller("deep-scan-due.yml"),
     Caller("fleet-sync.yml"),
     Caller("merge-gate-threads.yml"),
     Caller("mining-tasks.yml"),
     Caller("review-mining.yml"),
+    Caller("security.yml", table=caller_settings.SECURITY, group="security-refs/pull/{0}/merge"),
 )
 
 
@@ -108,6 +111,29 @@ def runner(variable: str | None) -> str:
     return "" if variable is None else f"${{{{ {RUNNER.replace('vars.RUNS_ON', f'vars.{variable}')} }}}}"
 
 
+def expression(paths: tuple[str, ...]) -> str:
+    each = (path.replace(".", r"\.") + ("" if path.endswith("/") else "$") for path in paths)
+    return f"^({'|'.join(each)})"
+
+
+def switched(value: bool | None) -> str:
+    return "" if value is None else str(value).lower()
+
+
+def review_values(conf: config.Config, review: caller_settings.Review) -> dict[str, Value]:
+    return {"generated": review.generated, "second-review-paths": review.second_review_paths,
+            "verification": "true" if conf.has("verification") else ""}
+
+
+def scan_values(security: caller_settings.Security | None) -> dict[str, Value]:
+    if security is None:
+        return {}
+    return {"code-paths": expression(security.code_paths), "semgrep-paths": " ".join(path.removesuffix("/") for path in security.semgrep_paths),
+            "image-paths": expression((*IMAGE_PATHS, *security.image_paths)), "image-ignore-file": security.image_ignore_file or "",
+            "sarif-upload": switched(security.sarif_upload), "fail-on-findings": switched(security.fail_on_findings),
+            "scorecard": switched(security.scorecard)}
+
+
 def wanted(conf: config.Config, settings: caller_settings.Settings) -> list[Caller]:
     return [caller for caller in CALLERS
             if caller.file not in settings.workflows.own and (caller.table is None or conf.has(caller.table))]
@@ -117,7 +143,8 @@ def render(root: Path, conf: config.Config, pin: Pin) -> dict[Path, str]:
     if not pin.valid():
         raise CallersError([f"the fleet pin {str(pin)[:80]!r} isn't a commit and a version (`<commit>   # vX.Y.Z`)"])
     settings = caller_settings.load(conf)
-    values: dict[str, Value] = {"pin": str(pin), "runs-on": runner(settings.workflows.runner_variable)}
+    values: dict[str, Value] = {"pin": str(pin), "runs-on": runner(settings.workflows.runner_variable),
+                                **review_values(conf, settings.review), **scan_values(settings.security)}
     return {root / DIRECTORY / caller.file: f"{NOTE}\n{fill(caller.file, (TEMPLATES / caller.file).read_text(encoding='utf-8'), values)}"
             for caller in wanted(conf, settings)}
 
