@@ -2,13 +2,16 @@ import contextlib
 import io
 import os
 import random
+import re
 import shutil
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
 from consumers import (
     FIXTURE_VERSION,
+    FIXTURES,
     RUNWAY,
     WAYPOINT,
     commit,
@@ -19,12 +22,32 @@ from consumers import (
     write,
 )
 
-from fleet_tools import agents_md, cli, drift, identity, marketplace, vendor
+from fleet_tools import (
+    agents_md,
+    callers,
+    cli,
+    drift,
+    identity,
+    marketplace,
+    sync,
+    vendor,
+)
 from fleet_tools.release import FIXTURE_COMMIT
 
 VERSION = FIXTURE_VERSION
 PIN_FILE = ".github/workflows/merge-gate.yml"
 TEMPLATES = ("pull_request_template.md", "ISSUE_TEMPLATE/agent-task.md", "ISSUE_TEMPLATE/config.yml")
+APPS = tuple(FIXTURES / "callers" / name for name in ("runway", "waypoint", "darkroom"))
+TASK = ".github/workflows/agent-task.yml"
+MINING = ".github/workflows/mining-tasks.yml"
+OLDER_CODE = """
+
+RENDERED_NOW = render
+
+
+def render(root: Path, conf: config.Config, pin: Pin) -> dict[Path, str]:
+    return {path: text.replace("default-model: opus", "default-model: older") for path, text in RENDERED_NOW(root, conf, pin).items()}
+"""
 
 
 def run(root: Path, actions: bool = False, own: str | None = FIXTURE_COMMIT) -> tuple[int, str, str]:
@@ -456,3 +479,213 @@ class OtherVersions(unittest.TestCase):
         fleet = self.fleet()
         self.assertIsNone(agents_md.sections_at("v9.9.9", False, fleet))
         self.assertIsNone(agents_md.sections_at("v9.9.9", False, temporary(self)))
+
+
+def older_fleet(test: unittest.TestCase, change: Callable[[Path], object] = lambda tools: None) -> Path:
+    root = temporary(test) / "fleet"
+    ignored = shutil.ignore_patterns("__pycache__")
+    for directory in ("agents-md", "plugins", "shim", "templates", "fleet_tools"):
+        shutil.copytree(agents_md.ROOT / directory, root / directory, ignore=ignored)
+    change(root / "fleet_tools")
+    git(root, "init", "-q", "-b", "main")
+    commit(root, "chore: fleet at a release")
+    git(root, "tag", VERSION)
+    shutil.rmtree(root / "fleet_tools")
+    shutil.copytree(agents_md.ROOT / "fleet_tools", root / "fleet_tools", ignore=ignored)
+    commit(root, "feat: a newer fleet")
+    return root
+
+
+def differ(tools: Path) -> None:
+    template = tools / "workflow_templates" / "mining-tasks.yml"
+    template.write_text(template.read_text(encoding="utf-8") + "# an older template\n", encoding="utf-8")
+    code = tools / "callers.py"
+    code.write_text(code.read_text(encoding="utf-8") + OLDER_CODE, encoding="utf-8")
+
+
+def without_the_command(tools: Path) -> None:
+    code = tools / "cli.py"
+    text, found = re.subn(r'(?m)^register\("workflows", .*\n', "", code.read_text(encoding="utf-8"))
+    assert found == 1
+    code.write_text(text, encoding="utf-8")
+
+
+def edit(root: Path, name: str, old: str, new: str) -> None:
+    text = (root / name).read_text(encoding="utf-8")
+    assert old in text, f"{name} has no {old!r}"
+    write(root, name, text.replace(old, new))
+
+
+def generated(root: Path) -> list[Path]:
+    return [path for path in callers.workflow_files(root) if callers.is_generated(path)]
+
+
+class Workflows(unittest.TestCase):
+    def app(self, fixture: Path = APPS[0]) -> Path:
+        root = copy(self, fixture, repository=False)
+        sync.sync(root, VERSION, commit=FIXTURE_COMMIT)
+        return root
+
+    def bump(self, root: Path) -> None:
+        x, y, _ = agents_md.version_key(VERSION)
+        for path in callers.workflow_files(root):
+            text = path.read_text(encoding="utf-8")
+            path.write_text(text.replace(f"{FIXTURE_COMMIT}   # {VERSION}", f"{'b' * 40}   # v{x}.{y + 1}.0"), encoding="utf-8")
+
+    def test_an_app_with_generated_workflows_has_no_drift_and_counts_them(self) -> None:
+        for fixture in APPS:
+            with self.subTest(app=fixture.name):
+                root = self.app(fixture)
+                code, out, err = run(root)
+                self.assertEqual((code, err), (0, ""))
+                count = len(generated(root))
+                self.assertGreater(count, 1)
+                self.assertIn(f" vendored files, {count} generated workflows and .fleet/version at {VERSION} (commit {FIXTURE_COMMIT}); ", out)
+
+    def test_a_pin_bump_passes_while_the_content_trails(self) -> None:
+        fleet = older_fleet(self)
+        for fixture in APPS:
+            with self.subTest(app=fixture.name):
+                root = self.app(fixture)
+                self.bump(root)
+                self.assertNotIn(FIXTURE_COMMIT, "".join(path.read_text(encoding="utf-8") for path in callers.workflow_files(root)))
+                with mock.patch.object(agents_md, "ROOT", fleet):
+                    problems, summary = drift.drift(root)
+                self.assertEqual(problems, [])
+                self.assertIn(f" {len(generated(root))} generated workflows ", summary)
+
+    def test_an_edit_fails_even_in_a_bump(self) -> None:
+        root = self.app()
+        self.bump(root)
+        edit(root, TASK, "issues: write", "issues: read")
+        edit(root, ".github/workflows/preview.yml", "jobs:", "# the app's own\njobs:")
+        with mock.patch.object(agents_md, "ROOT", older_fleet(self)):
+            (problem,) = drift.drift(root)[0]
+        self.assertTrue(problem.startswith(f"{TASK}: differs from "), problem)
+
+    def test_older_content_is_checked_by_its_own_fleet(self) -> None:
+        fleet, root = older_fleet(self, differ), self.app()
+        named = [f"{name}: differs from " for name in (TASK, MINING)]
+        with mock.patch.object(agents_md, "ROOT", fleet):
+            problems = drift.drift(root)[0]
+            self.assertEqual([problem[:len(name)] for problem, name in zip(problems, named, strict=True)], named)
+            edit(root, TASK, "default-model: opus", "default-model: older")
+            write(root, MINING, (root / MINING).read_text(encoding="utf-8") + "# an older template\n")
+            self.assertEqual(drift.drift(root)[0], [])
+            problems = drift.drift(root, FIXTURE_COMMIT)[0]
+            self.assertEqual([problem[:len(name)] for problem, name in zip(problems, named, strict=True)], named)
+
+    def test_a_tag_without_the_command_says_what_to_do(self) -> None:
+        root = self.app()
+        with mock.patch.object(agents_md, "ROOT", older_fleet(self, without_the_command)):
+            self.assertEqual(drift.drift(root)[0], [f"fleet {VERSION} has no fleet workflows: sync the content to a newer fleet first"])
+
+    def test_a_fleet_that_cant_read_the_tag_says_so(self) -> None:
+        root = self.app()
+        fleet = older_fleet(self)
+        git(fleet, "tag", "-d", VERSION)
+        git(fleet, "branch", VERSION)
+        site = temporary(self) / "site-packages"
+        shutil.copytree(fleet, site, ignore=shutil.ignore_patterns(".git"))
+        for where in (fleet, site):
+            with self.subTest(fleet=where.name), mock.patch.object(agents_md, "ROOT", where):
+                self.assertIn(f"can't read fleet's workflow templates at {VERSION} from {identity.describe(where)}; run fleet drift from "
+                              f"fleet at {VERSION}", drift.drift(root)[0])
+
+    def test_a_changed_setting_fails_until_it_is_rendered(self) -> None:
+        for own in (True, False):
+            with self.subTest(own=own), mock.patch.object(agents_md, "ROOT", older_fleet(self)):
+                root = self.app()
+                taken = FIXTURE_COMMIT if own else None
+                settings = (root / "pyproject.toml").read_text(encoding="utf-8")
+                edit(root, "pyproject.toml", "own = [", 'own = ["agent-task.yml", ')
+                (problem,) = drift.drift(root, taken)[0]
+                self.assertTrue(problem.startswith(f"{TASK}: is in [tool.fleet.workflows] `own` and starts with the generated note"), problem)
+                edit(root, TASK, f"{callers.NOTE}\n", "")
+                edit(root, TASK, "default-model: opus", "default-model: sonnet")
+                self.assertEqual(drift.drift(root, taken)[0], [])
+                write(root, "pyproject.toml", settings)
+                (problem,) = drift.drift(root, taken)[0]
+                self.assertTrue(problem.startswith(f"{TASK}: differs from "), problem)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(cli.main(["workflows", "--root", str(root)]), 0)
+                self.assertEqual(drift.drift(root, taken)[0], [])
+
+    def test_a_workflow_nobody_declared_fails(self) -> None:
+        root = self.app()
+        write(root, ".github/workflows/more.yml", "name: More\non:\n  push:\njobs: {}\n")
+        words = ".github/workflows/more.yml: neither generated nor in [tool.fleet.workflows] `own`; add it there, or delete it"
+        with mock.patch.object(agents_md, "ROOT", older_fleet(self)):
+            self.assertEqual(drift.drift(root)[0], [words])
+            self.assertEqual(drift.drift(root, FIXTURE_COMMIT)[0], [words])
+
+    def test_a_bad_setting_is_one_problem_beside_the_others(self) -> None:
+        root = self.app()
+        edit(root, "pyproject.toml", "own = [", "ownn = [")
+        (root / "tools/fleet").unlink()
+        unknown = "[tool.fleet.workflows] has unknown key(s) 'ownn'; it takes "
+        with mock.patch.object(agents_md, "ROOT", older_fleet(self)):
+            for taken, ending in ((FIXTURE_COMMIT, ""), (None, f" (read by fleet {VERSION}, the content's)")):
+                with self.subTest(own=taken is not None):
+                    missing, problem = drift.drift(root, taken)[0]
+                    self.assertTrue(missing.startswith("tools/fleet doesn't exist"), missing)
+                    self.assertTrue(problem.startswith(unknown) and problem.endswith(ending), problem)
+
+    def test_what_stops_the_rendering_is_reported_as_it_is(self) -> None:
+        with mock.patch.object(callers, "check", side_effect=callers.CallersError(["one problem", "another"])):
+            self.assertEqual(drift.drift(self.app(), FIXTURE_COMMIT)[0], ["one problem", "another"])
+
+    def test_an_older_fleets_problems_are_annotated_once_on_github(self) -> None:
+        root = self.app()
+        (root / TASK).unlink()
+        with mock.patch.object(agents_md, "ROOT", older_fleet(self)):
+            code, out, err = run(root, actions=True, own=None)
+        self.assertEqual((code, out), (1, ""))
+        self.assertRegex(err, rf"\A::error::{re.escape(TASK)}: isn't there[^\n]*\n\Z")
+
+    def test_an_app_without_the_table_is_checked_as_before(self) -> None:
+        never = mock.Mock(side_effect=AssertionError("an app without the table reached the generated workflows"))
+        broken = '[tool.fleet]\nskills = "x"\n[[["\n'
+        fleet = tagged_fleet(self)
+        for fixture in (WAYPOINT, RUNWAY):
+            for settings in ("the fixture's", None, broken, "[tool]\nfleet = 1\n", "[tool.fleet.ci]\nunknown = 1\n"):
+                with self.subTest(app=fixture.name, settings=settings), \
+                        mock.patch.multiple(callers, check=never, check_at=never, is_generated=never):
+                    root = copy(self, fixture, repository=False)
+                    if settings is None:
+                        (root / "pyproject.toml").unlink()
+                    elif settings != "the fixture's":
+                        write(root, "pyproject.toml", settings)
+                    write(root, TASK, f"{callers.NOTE}\nname: Agent task\n")
+                    vendored = len(vendor.shipped_at(VERSION, own=True) or {})
+                    at = f"{VERSION} (commit {FIXTURE_COMMIT}); fleet workflow pins: {VERSION}"
+                    last = f"4 AGENTS.md blocks, 1 CLAUDE.md block, {vendored} vendored files and .fleet/version at {at}"
+                    self.assertEqual(run(root), (0, f"fleet drift: no drift: {last}.\n", ""))
+                    if settings in ("the fixture's", broken):
+                        with mock.patch.object(agents_md, "ROOT", fleet):
+                            self.assertEqual(drift.drift(root), ([], last))
+                    (root / "tools/fleet").unlink()
+                    self.assertEqual(run(root), (1, "", f"tools/fleet doesn't exist (fleet sync --to {VERSION} vendors it)\n"))
+
+    def test_the_last_line_counts_none_one_or_more(self) -> None:
+        for count, words in ((0, " vendored files and .fleet/version"), (1, " vendored files, 1 generated workflow and .fleet/version"),
+                             (2, " vendored files, 2 generated workflows and .fleet/version")):
+            with self.subTest(count=count):
+                root = self.app()
+                for path in generated(root)[count:]:
+                    path.write_text(f"name: Own {path.stem}\non:\n  push:\njobs: {{}}\n", encoding="utf-8")
+                own = ", ".join(f'"{path.name}"' for path in callers.workflow_files(root) if not callers.is_generated(path))
+                write(root, "pyproject.toml", f"[tool.fleet.workflows]\nown = [{own}]\n")
+                code, out, err = run(root)
+                self.assertEqual((code, err), (0, ""))
+                self.assertIn(words, out)
+
+    def test_settings_that_cant_be_read_fail_an_app_that_has_the_table(self) -> None:
+        root = self.app()
+        write(root, "pyproject.toml", (root / "pyproject.toml").read_text(encoding="utf-8") + '[[["\n')
+        (problem,) = drift.drift(root, FIXTURE_COMMIT)[0]
+        self.assertIn("pyproject.toml isn't valid TOML", problem)
+
+
+if __name__ == "__main__":
+    unittest.main()

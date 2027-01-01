@@ -2,14 +2,17 @@ name: Checks
 
 # The reusable fleet checks (FLEET-SYNC): `fleet checks` over the consumer (with `--commits <base>..<head>` on a pull
 # request, so the commit trailers, the removed or skipped tests and the added images are checked too; plain on main)
-# and `fleet drift` (the AGENTS.md and CLAUDE.md blocks, the vendored files and .fleet/version against fleet's, and that
-# version within the workflow pins). It replaces each app's own `fleet-checks` job. `contents: read` only, no secrets.
+# and `fleet drift` (the AGENTS.md and CLAUDE.md blocks, the vendored files, the generated workflows and .fleet/version
+# against fleet's, and that version within the workflow pins). It replaces each app's own `fleet-checks` job.
+# `contents: read` only, no secrets.
 #
 # The tools run from fleet at this workflow's own commit (inputs.fleet-ref || job.workflow_sha, the fleet-ref
 # convention), never from a ref the pull request names: a pull request could otherwise pick which fleet checks it. The
 # consumer's .fleet/version is data to `fleet drift`: content at the commit fleet's checkout is at is read from that
 # checkout, and content at another version from that version's tag in fleet's history (the checkout brings the tags),
-# so the content may trail the workflow pins within one major while a sync pull request (sync.yml) is open. The
+# so the content may trail the workflow pins within one major while a sync pull request (sync.yml) is open. In an app
+# with a [tool.fleet.workflows] table one thing of that version's runs: its own `fleet workflows --check`, from its tag,
+# because only that version can say what it generated. It is code fleet released, never code of the pull request's. The
 # consumer is checked out into app/, beside fleet's .fleet/, so a consumer's own .fleet/version at its root is never
 # touched by the fleet checkout.
 #

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fleet_tools import (
     agents_md,
+    callers,
     config,
     drift,
     identity,
@@ -18,7 +19,8 @@ HELP = ("sync fleet's content into the consumer at this fleet's commit: the AGEN
         "inserted under their heading; nothing outside the markers changes), the vendored plugin files (.claude/skills/"
         "fleet-*, .claude/agents/fleet-reviewer.md, .claude/agents/fleet-dev.md, .claude/hooks/fleet-session-start.sh, "
         "tools/fleet) and the pull request and issue templates (.github/pull_request_template.md, .github/ISSUE_TEMPLATE/"
-        "agent-task.md and config.yml, replacing the app's own), the ref of fleet's "
+        "agent-task.md and config.yml, replacing the app's own), the workflows `fleet workflows` generates, pinned at that version and "
+        "commit (in an app with a [tool.fleet.workflows] table), the ref of fleet's "
         "marketplace in .claude/settings.json (when it declares one) and .fleet/version "
         "(the version, and the commit its tag points at, which tools/fleet runs fleet at: taken from the workflow pins at "
         "that version, else from `git ls-remote` of the tag, or given as --commit). That commit must be this fleet's "
@@ -98,14 +100,20 @@ def write_blocks(texts: dict[Path, str]) -> None:
         path.write_text(text, encoding="utf-8")
 
 
+def plan_workflows(root: Path, version: str, commit: str) -> dict[Path, str | None]:
+    return callers.plan(root, callers.Pin(commit, version)) if callers.configured(root) else {}
+
+
 def sync(root: Path, version: str, fleet: Path | None = None, commit: str | None = None) -> list[str]:
     fleet = fleet or agents_md.ROOT
     texts, report = plan_blocks(root, agents_md.sections(fleet), version)
     commit = resolve_commit(root, version, commit)
     settings, moved = marketplace.plan(root, version)
+    workflows = plan_workflows(root, version, commit)
     vendored = vendor.sync(root, version, vendor.render(vendor.working_tree(fleet), version))
     write_blocks(texts)
     report += vendored
+    report += callers.write(root, workflows) if workflows else []
     marketplace.write(root, settings)
     report += moved
     version_file = root / agents_md.VERSION_FILE
@@ -140,7 +148,8 @@ def sync_self(root: Path) -> list[str]:
             where = consumer.relative_to(root).as_posix()
             try:
                 changes = sync(consumer, labels[consumer], root)
-            except (agents_md.MarkerError, vendor.VendorError, marketplace.MarketplaceError, SyncError) as error:
+            except (agents_md.MarkerError, vendor.VendorError, marketplace.MarketplaceError, callers.CallersError, config.ConfigError,
+                    SyncError) as error:
                 raise SyncError(f"{where}: {error}") from error
             report += [f"{where}/{change}" for change in changes]
     except BaseException:
@@ -177,6 +186,10 @@ def run(args: argparse.Namespace) -> int:
         commit, source = resolve(root, args.to, args.commit)
         check_own(args.to, commit, source)
         changes = sync(root, args.to, commit=commit)
+    except callers.CallersError as error:
+        for problem in error.problems:
+            print(f"fleet sync: {problem}", file=sys.stderr)
+        return 2
     except (config.ConfigError, agents_md.MarkerError, vendor.VendorError, marketplace.MarketplaceError,
             SyncError) as error:
         print(f"fleet sync: {error}", file=sys.stderr)

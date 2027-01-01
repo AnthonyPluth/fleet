@@ -14,6 +14,7 @@ from consumers import (
     AT_FIXTURE_COMMIT,
     FIXTURE_COMMIT,
     FIXTURE_VERSION,
+    FIXTURES,
     OFFLINE_TAGS,
     RUNWAY,
     WAYPOINT,
@@ -26,7 +27,16 @@ from consumers import (
     write,
 )
 
-from fleet_tools import agents_md, cli, drift, identity, release, vendor, verification
+from fleet_tools import (
+    agents_md,
+    callers,
+    cli,
+    drift,
+    identity,
+    release,
+    vendor,
+    verification,
+)
 from fleet_tools.checks import agents_md_size, skills
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -448,6 +458,95 @@ class Sync(unittest.TestCase):
         self.assertTrue((root / ".claude/hooks/fleet-mine.sh").exists())
         self.assertTrue((root / ".claude/skills/verify-runway/SKILL.md").exists())
         self.assertTrue((root / ".claude/hooks/fleet.conf").exists())
+
+
+class Workflows(unittest.TestCase):
+    def test_a_sync_writes_the_workflows_at_its_version(self) -> None:
+        root = copy(self, FIXTURES / "callers" / "runway", repository=False)
+        directory = root / callers.DIRECTORY
+        kept = {path.name: path.read_bytes() for path in callers.workflow_files(root) if not callers.is_generated(path)}
+        older = f"{'b' * 40}   # v4.9.0"
+        for path in callers.workflow_files(root):
+            if callers.is_generated(path):
+                path.write_text(path.read_text(encoding="utf-8").replace(f"{FIXTURE_COMMIT}   # {VERSION}", older), encoding="utf-8")
+        write(directory, "agent-task.yml", (directory / "agent-task.yml").read_text(encoding="utf-8") + "# an older template\n")
+        (directory / "mining-tasks.yml").unlink()
+        write(directory, "retired.yml", f"{callers.NOTE}\nname: Retired\n")
+        code, out, err = sync(root)
+        self.assertEqual((code, err), (0, ""))
+        for line in ("agent-task.yml: replaced", "mining-tasks.yml: wrote", "fleet-sync.yml: replaced", "retired.yml: deleted"):
+            self.assertIn(f".github/workflows/{line}\n", out)
+        self.assertFalse((directory / "retired.yml").exists())
+        pinned = [path for path in callers.workflow_files(root) if callers.is_generated(path)]
+        self.assertGreater(len(pinned), 2)
+        for path in pinned:
+            with self.subTest(file=path.name):
+                self.assertEqual({*re.findall(r"uses: \S+@(.*)", path.read_text(encoding="utf-8"))}, {f"{FIXTURE_COMMIT}   # {VERSION}"})
+        self.assertEqual({name: (directory / name).read_bytes() for name in kept}, kept)
+        self.assertEqual(drift.drift(root)[0], [])
+        before = state(root)
+        self.assertEqual(sync(root), (0, f"fleet sync: {root.name} is at fleet {VERSION} already; nothing changed.\n", ""))
+        self.assertEqual(state(root), before)
+
+    def test_a_bad_setting_stops_the_sync_before_it_writes(self) -> None:
+        fixture = FIXTURES / "callers" / "runway"
+        settings = (fixture / "pyproject.toml").read_text(encoding="utf-8")
+        undeclared = "neither generated nor in [tool.fleet.workflows] `own`; add it there, or delete it"
+        cases = {
+            "an unknown key": (settings.replace("own = [", "ownn = ["), ["[tool.fleet.workflows] has unknown key(s) 'ownn'"]),
+            "an expression": (settings.replace("own = [", 'own = ["${{ github.token }}", '), ["isn't the name of a file"]),
+            "not a table": ("[tool.fleet]\nworkflows = true\n", ["[tool.fleet.workflows] must be a table"]),
+            "not TOML": (settings + "[[[\n", ["isn't valid TOML"]),
+            "two files of the app's undeclared": (settings.replace('    "preview.yml",\n', "").replace('    "docs.yml",\n', ""), [
+                f".github/workflows/docs.yml: {undeclared}", f".github/workflows/preview.yml: {undeclared}"]),
+        }
+        for case, (text, words) in cases.items():
+            with self.subTest(case=case):
+                root = copy(self, fixture, repository=False)
+                write(root, "AGENTS.md", "# Guide\n")
+                write(root, ".fleet/version", f"v4.9.0\n{'b' * 40}\n")
+                write(root, "pyproject.toml", text)
+                before = state(root)
+                code, out, err = sync(root)
+                self.assertEqual((code, out), (2, ""))
+                lines = err.splitlines()
+                self.assertEqual(len(lines), len(words), err)
+                for line, word in zip(lines, words, strict=True):
+                    self.assertTrue(line.startswith("fleet sync: "), line)
+                    self.assertIn(word, line)
+                self.assertEqual(state(root), before)
+
+    def test_a_new_apps_first_sync(self) -> None:
+        root = temporary(self)
+        write(root, "pyproject.toml", "[tool.fleet.workflows]\n")
+        code, out, err = sync(root)
+        self.assertEqual((code, err), (0, ""))
+        files = callers.workflow_files(root)
+        self.assertEqual([path.name for path in files], sorted(caller.file for caller in callers.CALLERS if caller.table is None))
+        for path in files:
+            self.assertIn(f"{path.relative_to(root).as_posix()}: wrote\n", out)
+        self.assertEqual(drift.drift(root)[0], [])
+
+    def test_an_app_without_the_table_syncs_as_before(self) -> None:
+        never = mock.Mock(side_effect=AssertionError("an app without the table reached the generated workflows"))
+        for fixture in (WAYPOINT, RUNWAY):
+            for settings in ("the fixture's", None, '[tool.fleet]\nskills = "x"\n[[["\n', "[tool.fleet.ci]\nunknown = 1\n"):
+                with self.subTest(app=fixture.name, settings=settings), mock.patch.multiple(callers, plan=never, write=never):
+                    root = copy(self, fixture, repository=False)
+                    if settings is None:
+                        (root / "pyproject.toml").unlink()
+                    elif settings != "the fixture's":
+                        write(root, "pyproject.toml", settings)
+                    write(root, ".github/workflows/agent-task.yml", f"{callers.NOTE}\nname: Agent task\n")
+                    before = state(root)
+                    self.assertEqual(sync(root), (0, f"fleet sync: {root.name} is at fleet {VERSION} already; nothing changed.\n", ""))
+                    self.assertEqual(state(root), before)
+                    (root / "tools/fleet").unlink()
+                    (root / ".fleet/version").unlink()
+                    self.assertEqual(sync(root), (0, "tools/fleet: wrote (shim/fleet)\ntools/fleet: made executable\n"
+                                                     f".fleet/version: {VERSION} at {FIXTURE_COMMIT}\n"
+                                                     f"fleet sync: {root.name} is at fleet {VERSION}.\n", ""))
+                    self.assertEqual(state(root), before)
 
 
 class OwnCopies(unittest.TestCase):

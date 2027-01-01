@@ -3,15 +3,25 @@ import os
 import sys
 from pathlib import Path
 
-from fleet_tools import agents_md, config, identity, marketplace, vendor, workflow_pins
+from fleet_tools import (
+    agents_md,
+    callers,
+    config,
+    identity,
+    marketplace,
+    vendor,
+    workflow_pins,
+)
 
 HELP = ("check that the consumer's fleet content is fleet's: every AGENTS.md and CLAUDE.md block byte-equal to fleet's at "
         "the version in its marker, every vendored file (the plugin's, tools/fleet, the pull request and issue templates) "
-        "byte-equal to fleet's at .fleet/version, fleet's marketplace in "
+        "byte-equal to fleet's at .fleet/version, every generated workflow what the app's [tool.fleet] settings and that version's "
+        "templates make it at the pin it carries (in an app with a [tool.fleet.workflows] table), fleet's marketplace in "
         ".claude/settings.json (when it declares one) at that version's tag, one version across the markers and "
         ".fleet/version, that version within the workflow pins, and .fleet/version's commit (line 2, which tools/fleet "
         "runs) the one the pins at that version name. Content at this fleet's own commit is read from this fleet's "
-        "files, content at another commit from that version's tag in fleet's history")
+        "files, content at another commit from that version's tag in fleet's history, whose own `fleet workflows --check` reads the "
+        "generated workflows")
 
 
 def is_own(content: agents_md.Content | None, version: str, own: str | None) -> bool:
@@ -59,6 +69,21 @@ def read_version_file(root: Path) -> tuple[agents_md.Content | None, str | None]
         return None, f"{error}; run `fleet sync`"
 
 
+def check_workflows(root: Path, version: str, own: bool) -> tuple[int, list[str]]:
+    if not callers.configured(root):
+        return 0, []
+    try:
+        problems = callers.check(root) if own else callers.check_at(root, version)
+    except config.ConfigError as error:
+        problems = [str(error)]
+    except callers.CallersError as error:
+        problems = error.problems
+    if problems is None:
+        problems = [f"can't read fleet's workflow templates at {version} from {identity.describe(agents_md.ROOT)}; run fleet drift from "
+                    f"fleet at {version}"]
+    return sum(callers.is_generated(path) for path in callers.workflow_files(root)), problems
+
+
 def drift(root: Path, own: str | None = None) -> tuple[list[str], str]:
     problems: list[str] = []
     parsed, version_problem = read_version_file(root)
@@ -89,11 +114,13 @@ def drift(root: Path, own: str | None = None) -> tuple[list[str], str]:
                  for file, each in found.items() if any(block.version != content for block in each)]
         problems.append(f"fleet content is at more than one version: {agents_md.VERSION_FILE.as_posix()} {content}, "
                         f"{', '.join(where)}; run `fleet sync` at one version")
-    vendored = 0
+    vendored = generated = 0
     if content:
         vendored, vendor_problems = vendor.check(root, content, is_own(parsed, content, own))
         problems += vendor_problems
         problems += marketplace.check(root, content)
+        generated, workflow_problems = check_workflows(root, content, is_own(parsed, content, own))
+        problems += workflow_problems
     pinned, pin_problems = workflow_pins.pins(root)
     problems += pin_problems
     if content:
@@ -113,7 +140,8 @@ def drift(root: Path, own: str | None = None) -> tuple[list[str], str]:
         pins_text = ", ".join(sorted(pinned, key=agents_md.version_key)) if pinned else "none"
         at = f"{content} (commit {commit})" if commit else f"{content} (no commit: fleet {content} wrote none)"
         blocks = [f"{len(each)} {file} block" + ("s" if len(each) != 1 else "") for file, each in found.items() if each]
-        summary = (f"{', '.join(blocks)}, {vendored} vendored files and {agents_md.VERSION_FILE.as_posix()} at {at}; "
+        workflows = f", {generated} generated workflow" + ("s" if generated != 1 else "") if generated else ""
+        summary = (f"{', '.join(blocks)}, {vendored} vendored files{workflows} and {agents_md.VERSION_FILE.as_posix()} at {at}; "
                    f"fleet workflow pins: {pins_text}")
     return problems, summary
 

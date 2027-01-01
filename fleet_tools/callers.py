@@ -1,13 +1,23 @@
 import argparse
+import io
 import os
 import re
+import subprocess
 import sys
+import tempfile
+import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeAlias
 
-from fleet_tools import agents_md, caller_settings, config, workflow_pins
+from fleet_tools import (
+    agents_md,
+    caller_settings,
+    config,
+    identity,
+    workflow_pins,
+)
 from fleet_tools.checks import workflows
 
 HELP = ("write the app's callers of fleet's workflows from its [tool.fleet] settings: each file fleet has a template for, at the one pin the "
@@ -29,6 +39,10 @@ INLINE = re.compile(NAME)
 LINES = re.compile(rf"( *){NAME}")
 IF = re.compile(r"%%if ([a-z]+(?:-[a-z]+)*)%%")
 END = "%%end%%"
+COMMAND = "workflows"
+FROM_DIRECTORY = "import sys; sys.path.append(sys.argv.pop(1)); from fleet_tools.cli import main; sys.exit(main())"
+ARCHIVE_SECONDS = 60.0
+CHECK_SECONDS = 120.0
 
 
 class CallersError(Exception):
@@ -68,6 +82,14 @@ CALLERS = (
     Caller("mining-tasks.yml"),
     Caller("review-mining.yml"),
 )
+
+
+def configured(root: Path) -> bool:
+    try:
+        return config.load(root).has(caller_settings.WORKFLOWS)
+    except config.ConfigError:
+        path = root / config.PYPROJECT
+        return path.is_file() and f"[tool.fleet.{caller_settings.WORKFLOWS}]".encode() in path.read_bytes()
 
 
 def fill(name: str, template: str, values: Mapping[str, Value]) -> str:
@@ -211,6 +233,43 @@ def check(root: Path) -> list[str]:
             problems.append(f"{shown(name)}: differs from what [tool.fleet] and fleet's template make it; change the settings, not the file, and run "
                             "`fleet workflows`")
     return problems
+
+
+def unpack(version: str, into: Path) -> bool:
+    if not identity.is_checkout(agents_md.ROOT):
+        return False
+    try:
+        packed = subprocess.run(["git", "archive", "--format=zip", f"refs/tags/{version}", identity.PACKAGE], cwd=agents_md.ROOT, check=True,
+                                capture_output=True, timeout=ARCHIVE_SECONDS).stdout
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+        return False
+    with zipfile.ZipFile(io.BytesIO(packed)) as files:
+        files.extractall(into)
+    return True
+
+
+def check_at(root: Path, version: str) -> list[str] | None:
+    check = f"fleet {version}'s `fleet workflows --check`"
+    with tempfile.TemporaryDirectory(prefix="fleet-") as directory:
+        if not unpack(version, Path(directory)):
+            return None
+        try:
+            done = subprocess.run([sys.executable, "-I", "-S", "-X", "utf8", "-W", "ignore", "-c", FROM_DIRECTORY, directory,
+                                   COMMAND, "--check", "--root", str(root.resolve())], cwd=directory, check=False, capture_output=True,
+                                  text=True, encoding="utf-8", errors="replace", timeout=CHECK_SECONDS,
+                                  env={name: value for name, value in os.environ.items() if name != "GITHUB_ACTIONS"})
+        except subprocess.TimeoutExpired:
+            return [f"{check} didn't finish in {CHECK_SECONDS:g} seconds"]
+    said = done.stderr.splitlines()
+    if done.returncode == 0:
+        return []
+    if done.returncode == 1 and said and not said[0].startswith("Traceback "):
+        return said
+    if done.returncode == 2 and f"invalid choice: '{COMMAND}'" in done.stderr:
+        return [f"fleet {version} has no fleet workflows: sync the content to a newer fleet first"]
+    if done.returncode == 2 and len(said) == 1:
+        return [f"{said[0].removeprefix('fleet workflows: ')} (read by fleet {version}, the content's)"]
+    return [f"{check} failed (exit {done.returncode}: {said[-1] if said else 'it said nothing'}); run `fleet sync` to a newer fleet"]
 
 
 def stored_pin(root: Path) -> Pin:
