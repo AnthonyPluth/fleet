@@ -46,6 +46,8 @@ CODEQL = "CodeQL"
 NEVER_COUNTED = ("Cancel runs on close", "Merge gate")
 SCREENSHOTS = "Screenshot diff"
 PATH_FILTERS = ("paths", "paths-ignore")
+EVERY_PUSH = ("opened", "synchronize")
+MAIN = ("main", "*", "**")
 
 
 class CallersError(Exception):
@@ -81,7 +83,7 @@ class Caller:
 class Started:
     name: str
     file: str
-    filtered: bool
+    limit: str | None
 
 
 CALLERS = (
@@ -151,7 +153,7 @@ def text_of(path: Path) -> str:
         raise CallersError([f"{shown(path.name)}: can't be read as UTF-8 text"]) from error
 
 
-def path_filter(tree: Node) -> bool | None:
+def pull_request(tree: Node) -> dict[str, Node] | None:
     named = workflows.events(tree)
     if not named:
         raise ValueError
@@ -162,10 +164,26 @@ def path_filter(tree: Node) -> bool | None:
     event = read["pull_request"] if isinstance(read, dict) else ""
     filters = flow(event) if isinstance(event, str) and event else event
     if isinstance(filters, dict):
-        return any(key in filters for key in PATH_FILTERS)
+        return filters
     if isinstance(filters, BlockScalar) or filters not in ("", "~", "null"):
         raise ValueError
-    return False
+    return {}
+
+
+def listed(node: Node) -> list[Node]:
+    read = flow(node) if isinstance(node, str) else node
+    return read if isinstance(read, list) else [read or ""]
+
+
+def limit(filters: dict[str, Node]) -> str | None:
+    if any(key in filters for key in PATH_FILTERS):
+        return "has a path filter"
+    types, branches = listed(filters.get("types", [*EVERY_PUSH])), listed(filters.get("branches", [*MAIN]))
+    if not all(each in types for each in EVERY_PUSH):
+        return "has `types` without both `opened` and `synchronize`"
+    if "branches-ignore" in filters or not any(each in branches for each in MAIN) or any(str(each).startswith("!") for each in branches):
+        return "has a branch filter other than `branches: [main]`"
+    return None
 
 
 def described(file: str, text: str) -> Started | None:
@@ -181,11 +199,11 @@ def described(file: str, text: str) -> Started | None:
         raise CallersError([f"{where}: its `name:`, {name[:60]!r}, isn't {caller_settings.NAME_TAKES}, and the merge gate's lists take no other; "
                             "change it"])
     try:
-        filtered = path_filter(tree)
+        filters = pull_request(tree)
     except ValueError as error:
         raise CallersError([f"{where}: its `on:` is missing or can't be read, so the merge gate's lists can't tell whether a pull request starts it; "
                             "write it as a block mapping or a list"]) from error
-    return None if filtered is None else Started(name, file, filtered)
+    return None if filters is None else Started(name, file, limit(filters))
 
 
 def declared(root: Path, rendered: dict[Path, str]) -> list[Path]:
@@ -213,7 +231,7 @@ def never_comes(name: str, found: list[Started], ignored: set[str]) -> str | Non
     if name in ignored:
         return "it ignores that workflow's runs"
     if each is not None:
-        return f"{each.file} has a path filter, so not every pull request starts it" if each.filtered else None
+        return f"{each.file} {each.limit}, so not every push to a pull request starts it" if each.limit else None
     return None if name == CODEQL else f"no pull request starts a workflow of that name{f' from {REQUIRED[name]}' if name in REQUIRED else ''}"
 
 

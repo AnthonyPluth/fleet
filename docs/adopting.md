@@ -594,7 +594,7 @@ The table alone makes these:
 
 Each of these stops the command before it writes anything, and names the file:
 
-- A required name that would never come: no workflow of that name has a `pull_request` trigger, the one that has it also has a path filter (`paths`, `paths-ignore`), or the gate ignores it. "Docker image" and "Security scans" are held to this once the app has `docker.yml` or `security.yml`, or another file of that name.
+- A required name that would never come, or not on every push: no workflow of that name has a `pull_request` trigger; the one that has it also has a path filter (`paths`, `paths-ignore`), `types` without both `opened` and `synchronize`, or a branch filter other than `branches: [main]`; or the gate ignores it. "Docker image" and "Security scans" are held to this once the app has `docker.yml` or `security.yml`, or another file of that name.
 - A file in `own` with no `name:`, with another name than letters, digits, spaces, `-` and `_`, or with an `on:` that can't be read.
 - Two workflows of one name that a pull request starts, since the gate goes by name.
 

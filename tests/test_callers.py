@@ -637,6 +637,11 @@ class Gate(unittest.TestCase):
                 self.made(required, ci=f"{ci}    paths: [src/**]\n"), self.made(required, ci=f"{ci}    paths-ignore:\n      - docs/**\n"),
                 self.made(required, ci="name: CI\non:\n  pull_request: {branches: [main], 'paths': [src/**]}\n"),
                 self.made(required, ci="name: CI\non: {push: {}, pull_request: {paths-ignore: [docs/**]}}\n")],
+            "ci.yml has `types` without both `opened` and `synchronize`": [
+                self.made(required, ci=f"{ci}    types: {types}\n") for types in ("[opened]", "opened", "[labeled, synchronize]", "\n      - opened\n      - reopened", "[]", "")],
+            "ci.yml has a branch filter other than `branches: [main]`": [
+                self.made(required, ci=ci.replace("branches: [main]", branches)) for branches in (
+                    "branches: [release/**]", "branches: release", "branches: ['**', '!main']", "branches:\n      - develop", "branches-ignore: [main]", "branches:")],
             "it ignores that workflow's runs": [self.made(f'{required}gate-ignored = ["CI"]\n', ci=ci)],
         }
         for words, roots in cases.items():
@@ -644,9 +649,18 @@ class Gate(unittest.TestCase):
                 self.refused(root, ".github/workflows/merge-gate.yml: requires 'CI', but ", words, "[tool.fleet.workflows]")
         for name in callers.NEVER_COUNTED:
             self.refused(self.made(f'gate-required = ["{name}"]\n'), f"requires {name!r}, but it ignores that workflow's runs")
-        fine = self.made(required, ci=f"{ci}  push:\n    paths: [src/**]\n")
-        self.assertEqual(run("--root", str(fine))[0], 0)
-        self.assertEqual((listens(fine), requires(fine)[-1]), (["CI"], "CI"))
+        for fine in (f"{ci}  push:\n    paths: [src/**]\n    branches: [release]\n", f"{ci}    types: [opened, synchronize, reopened, labeled]\n",
+                     ci.replace("[main]", "main"), ci.replace("[main]", "[release, main]"), ci.replace("[main]", "['**']"), "name: CI\non: pull_request\n"):
+            root = self.made(required, ci=fine)
+            with self.subTest(fine=fine):
+                self.assertEqual(run("--root", str(root)), (0, mock.ANY, ""))
+                self.assertEqual((listens(root), requires(root)[-1]), (["CI"], "CI"))
+
+    def test_a_workflow_that_isnt_required_may_have_any_filter(self) -> None:
+        for filters in ("paths: [src/**]", "types: [labeled]", "branches: [release]", "branches-ignore: [main]"):
+            root = self.made(ci=f"name: CI\non:\n  pull_request:\n    {filters}\n")
+            self.assertEqual(run("--root", str(root)), (0, mock.ANY, ""))
+            self.assertEqual((listens(root), "CI" in requires(root)), (["CI"], False))
 
     def test_the_names_every_gate_requires_are_held_to_the_same(self) -> None:
         for name, file in callers.REQUIRED.items():
@@ -706,13 +720,15 @@ class Gate(unittest.TestCase):
         self.assertEqual(run("--check", "--root", str(root)), (1, "", "".join(f"{problem}\n" for problem in problems)))
 
     def test_each_way_to_write_a_trigger_is_read(self) -> None:
-        for on, filtered in (("pull_request", False), ("[push, pull_request]", False), ("\n  - push\n  - pull_request", False), ("{pull_request: {types: [opened]}}", False),
-                             ("\n  pull_request:", False), ("\n  pull_request: {}", False), ("\n  pull_request: null   # every one", False),
-                             ("\n  'pull_request':\n    branches: [main]", False), ("\n  pull_request:\n    \"paths\":\n      - x", True), ("{pull_request: {paths: [x]}}", True),
-                             ("\n  push:\n    paths: [x]\n  pull_request:", False), ("push", None), ("pull_request_target", None), ("\n  workflow_call:\n    inputs: {}", None)):
+        paths, types = "has a path filter", "has `types` without both `opened` and `synchronize`"
+        for on, limit in (("pull_request", None), ("[push, pull_request]", None), ("\n  - push\n  - pull_request", None), ("{pull_request: {types: [opened]}}", types),
+                          ("\n  pull_request:", None), ("\n  pull_request: {}", None), ("\n  pull_request: null   # every one", None),
+                          ("\n  'pull_request':\n    branches: [main]", None), ("\n  pull_request:\n    \"paths\":\n      - x", paths), ("{pull_request: {paths: [x]}}", paths),
+                          ("\n  push:\n    paths: [x]\n  pull_request:", None)):
             with self.subTest(on=on):
-                each = callers.described("x.yml", f"name: X\non: {on}\n")
-                self.assertEqual(None if each is None else each.filtered, filtered)
+                self.assertEqual(callers.described("x.yml", f"name: X\non: {on}\n"), callers.Started("X", "x.yml", limit))
+        for on in ("push", "pull_request_target", "\n  workflow_call:\n    inputs: {}"):
+            self.assertIsNone(callers.described("x.yml", f"name: X\non: {on}\n"))
 
     def test_two_workflows_of_one_name_are_refused(self) -> None:
         both = "name: CI\non: pull_request\n"
