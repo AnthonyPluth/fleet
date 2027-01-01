@@ -622,6 +622,8 @@ make-target = "docs-site"
 
 A key that isn't set is an input that isn't passed, so the default is the one in the called workflow's table below. A path ending in `/` is a directory and any other is one file, as in `[tool.fleet.ci]`, in letters, digits and `._/-`.
 
+A pull request's runs of the first three are in the groups `docs-<number>`, `screenshot-diff-<number>` and `smoke-<number>`. An app that writes its own [`cancel-on-close.yml`](#cancel-runs-on-close) lists them there as `docs-{0}`, `screenshot-diff-{0}` and `smoke-{0}`, in place of the group its own file had (`verify-{0}`, `control-smoke-{0}`): a run in a group it doesn't list goes on after the pull request closes.
+
 ### The size of AGENTS.md
 
 Codex loads a repository's instructions up to `project_doc_max_bytes`, 32768 bytes (32 KiB) unless its own configuration raises it, and cuts off the rest. The limit is on bytes, not words or characters, and on all of them together: the one file each directory has from the repository's root down to where the session started, joined in that order (`codex-rs/core/src/agents_md.rs` in [openai/codex](https://github.com/openai/codex), read at 0.180.0 on 2026-12-24). An `AGENTS.md` that grows past it loses its end without anything failing.
