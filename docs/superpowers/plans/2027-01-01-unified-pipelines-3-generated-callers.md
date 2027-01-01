@@ -81,13 +81,13 @@ The command, the settings tables, `sync.yml`'s `environment` and `ios.yml`'s `bu
 | `[tool.fleet.screenshots]` | As today | `screenshot-diff.yml`, from its `dir` |
 | `[tool.fleet.ios]` | `project` (required), `icon`, `npm`, `bundle-files`, `build-settings` | `ios.yml` |
 
-- Paths are written as in `[tool.fleet.ci]` today: one ending in `/` is a directory, any other is one file. `second-review-paths` and `generated` in `[tool.fleet.review]` are the reviewer's globs, as now.
+- Paths are written as in `[tool.fleet.ci]` today: one ending in `/` is a directory, any other is one file. `second-review-paths` and `generated` in `[tool.fleet.review]` are the reviewer's globs, as now. `audit-ignore` is the design's list of `id`, `package` and `version`.
 - **`own` wins.** A file named there is never written, whatever its table says. That is how an app moves one file at a time, and how it gets out of a wrong template while fleet is fixed.
 - **Each task adds the `[tool.fleet.ci]` keys it reads to the list in `fleet_tools/ci_changes.py`,** in the same pull request. Without that, `fleet ci-changes` refuses the app's settings and its checks fail.
 
 ### What each app will set
 
-The fixtures in `tests/fixtures/callers/` hold these, with the values from the app's workflow files at the commits above. This is the state after phase 5.
+The fixtures in `tests/fixtures/callers/` hold these, with the values from the app's workflow files at the commits above. This is the state after phase 5. Until a task adds a file's template, the fixtures have that file cut down and in `own`, as an app in the middle of its move does; the task takes it out and adds its table.
 
 | | Runway | Waypoint | Darkroom |
 | --- | --- | --- | --- |
@@ -181,6 +181,7 @@ fleet workflows --check [--root DIR]   write nothing; exit 1 naming each file th
 - **A file is written** over whatever is there, unless it is in `own`. **A file is deleted** only if it starts with the note and is no longer generated.
 - **A problem:** an `own` entry with no file; an `own` file that still starts with the note; a file that is neither generated nor in `own`.
 - Everything is rendered before anything is written.
+- **`runner-variable`** becomes the expression the docs' callers pass as `runs-on`, with that name in place of `RUNS_ON`, in every call of a workflow that takes `runs-on` except `screenshot-diff`, as Waypoint has it today. None of these six takes it, but every later template does, so the setting and its test come first.
 - No template names a third-party action. `deep-scan-due` uses Waypoint's schedule.
 
 - [ ] **Step 1: Write the failing tests**
@@ -193,6 +194,7 @@ fleet workflows --check [--root DIR]   write nothing; exit 1 naming each file th
 | | `test_every_call_is_fleets_or_the_apps_own` | `uses:` is fleet's at the one pin with the version after three spaces, as Dependabot writes it, or `./.github/workflows/<a file in own>` |
 | | `test_the_files_pass_every_workflow_check` | `fleet checks --only workflows`, pinned actionlint and zizmor (`--offline`) over each fixture, copied into a repository of its own so that actionlint finds the local call |
 | | `test_the_pin` | The app's own; `.fleet/version`'s without one; two versions, two commits or a tag refused |
+| | `test_the_runner_variable_reaches_every_call_that_takes_it` | Read from the called files' inputs, so it holds each later template too; without the setting no `runs-on` is written |
 | | `test_own_files_are_left_alone` | Byte for byte, with the three problems above, each naming the file |
 | | `test_a_file_no_setting_asks_for_goes` | With the note deleted, without it reported |
 | | `test_a_bad_setting_writes_nothing` | The tree is as it was |
@@ -243,7 +245,7 @@ fleet workflows --check [--root DIR]   write nothing; exit 1 naming each file th
 
 **Files:**
 - Create: `merge-gate.yml` and `cancel-on-close.yml` in `fleet_tools/workflow_templates/`
-- Modify: `fleet_tools/callers.py`, `caller_settings.py` (`gate-required`, `gate-ignored`, `cancel-groups`, `runner-variable`), the fixtures, `docs/adopting.md`
+- Modify: `fleet_tools/callers.py`, `caller_settings.py` (`gate-required`, `gate-ignored`, `cancel-groups`), the fixtures, `docs/adopting.md`
 - Test: `tests/test_callers.py`
 
 **Interfaces:**
@@ -255,20 +257,18 @@ fleet workflows --check [--root DIR]   write nothing; exit 1 naming each file th
 - **Listened to:** every file with `pull_request` among its triggers, by its `name:`, sorted, less `gate-ignored`, "Screenshot diff" and the two the gate always leaves out. Not `CodeQL` (departure 3).
 - **Ignored:** `gate-ignored`, and "Screenshot diff" where that file is generated.
 - A name is letters, digits, spaces, `-` and `_`, because it goes into a regex. An `own` file with no `name:`, another name or an `on:` that can't be read stops the command, naming the file.
-- **Cancelled groups:** each generated file's, from `CALLERS`, then `cancel-groups`, each once.
-- **`runner-variable`** becomes the expression the docs' callers pass as `runs-on`, with that name in place of `RUNS_ON`, in every call of a workflow that takes `runs-on`, except `screenshot-diff`, as Waypoint has it today.
+- **Cancelled groups:** each generated file's, from `CALLERS`, and `cancel-groups`, each once, sorted.
 
 - [ ] **Step 1: Write the failing tests**
 
 | Test | Asserts |
 | --- | --- |
-| `test_moving_a_file_out_of_own_leaves_the_gate_as_it_was` | For `security.yml` here, and for `docker.yml` and `ios.yml` once tasks 7 and 8 add them: in `own` with its group in `cancel-groups`, then generated. `merge-gate.yml` and `cancel-on-close.yml` are the same bytes |
+| `test_moving_a_file_out_of_own_leaves_the_gate_as_it_was` | For every entry of `CALLERS` that a pull request starts, and for a made-up one so that the test says something before tasks 4 to 8 add theirs: in `own` with its group in `cancel-groups`, then generated. `merge-gate.yml` and `cancel-on-close.yml` are the same bytes |
 | `test_the_listened_to_and_required_names_of_each_app` | Six literal lists. Waypoint's has "iOS phone backend"; Darkroom's with `ci.yml` in `own` and `gate-required = ["CI"]` has CI in both |
 | `test_a_required_name_that_would_never_come_is_refused` | No file has it; its file has `paths:`; its file has no `pull_request` |
 | `test_an_own_file_that_cant_be_read_stops_it` | The three cases above |
 | `test_the_ignored_names` | Runway's `Preview\|Screenshot diff`; without screenshots and `gate-ignored`, no such input |
 | `test_each_group_is_the_one_its_file_has` | For every entry of `CALLERS`: its file's `group:` with a pull request's ref and number put in is the pattern with the number put in |
-| `test_the_runner_variable_reaches_every_call_that_takes_it` | And without it no `runs-on` is written |
 
 - [ ] **Step 2: Run the module.** Expected: the new tests fail.
 - [ ] **Step 3: Implement,** regenerate the fixtures, then run it with `test_merge_gate` and `make lint self-check`. Expected: pass. Commit. Do task 1's step 5 for these two files.
@@ -420,7 +420,6 @@ fleet workflows --check [--root DIR]   write nothing; exit 1 naming each file th
 | `test_ios_workflow` | `test_a_build_setting_reaches_xcodebuild_after_fleets_own` | The step's script with a fake `xcodebuild`; without the input its arguments are today's |
 | | `test_a_bad_build_setting_is_refused` | `CODE_SIGNING_ALLOWED=YES`, `X=a b`, `-scheme`: exit 1, naming the line |
 | `test_callers` | `test_the_ios_run_of_each_app` | Runway's nine files; Waypoint's `npm`, file and setting |
-| | `test_the_gate_still_hears_the_ios_workflow` | Task 3's test, now for `ios.yml` |
 
 - [ ] **Step 2: Run both modules.** Expected: the new tests fail.
 - [ ] **Step 3: Implement.** The fixture app gets a test that only compiles with a flag, and the self-test passes the setting that turns it on.
