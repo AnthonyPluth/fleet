@@ -10,7 +10,18 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from unittest import mock
 
-from consumers import FIXTURES, RUNWAY, WAYPOINT, copy, state, temporary, write
+from consumers import (
+    FIXTURES,
+    RUNWAY,
+    WAYPOINT,
+    commit,
+    copy,
+    git,
+    shadow_the_standard_library,
+    state,
+    temporary,
+    write,
+)
 from test_checks_workflows import ROOT, snippets
 from test_merge_gate_threads_caller import zizmor
 
@@ -437,6 +448,86 @@ class Check(unittest.TestCase):
             with self.subTest(pin=both):
                 path.write_text(text.replace(written, both), encoding="utf-8")
                 self.assertIn("one pin", self.broken(root, "merge-gate-threads.yml"))
+
+
+class CheckAt(unittest.TestCase):
+    def fleet(self, cli_module: str | None = None) -> Path:
+        root = temporary(self) / "fleet"
+        if cli_module is None:
+            shutil.copytree(ROOT / "fleet_tools", root / "fleet_tools", ignore=shutil.ignore_patterns("__pycache__"))
+        else:
+            write(root, "fleet_tools/__init__.py", "")
+            write(root, "fleet_tools/cli.py", cli_module)
+        git(root, "init", "-q", "-b", "main")
+        commit(root, "chore: fleet at a release")
+        git(root, "tag", PIN.version)
+        return root
+
+    def check_at(self, root: Path, fleet: Path, version: str = PIN.version) -> list[str] | None:
+        with mock.patch.object(agents_md, "ROOT", fleet):
+            return callers.check_at(root, version)
+
+    def test_it_says_what_that_fleets_own_check_says(self) -> None:
+        fleet, root = self.fleet(), copy(self, APPS[0], repository=False)
+        before = state(root)
+        self.assertEqual(self.check_at(root, fleet), [])
+        self.assertEqual(state(root), before)
+        write(root, ".github/workflows/m\u00e9lange.yml", "name: More\n")
+        (root / TASK).unlink()
+        said = run("--check", "--root", str(root))[2].splitlines()
+        self.assertEqual(len(said), 2)
+        self.assertTrue(any("m\u00e9lange.yml" in line for line in said))
+        self.assertEqual(self.check_at(root, fleet), said)
+        warns = self.fleet("import sys\nimport warnings\n\n\ndef main():\n    warnings.warn('a made-up warning')\n    print('a problem', file=sys.stderr)\n"
+                           "    return 1\n")
+        self.assertEqual(self.check_at(root, warns), ["a problem"])
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            self.assertEqual(self.check_at(root, fleet), said)
+            self.assertEqual(os.environ["GITHUB_ACTIONS"], "true")
+
+    def test_nothing_of_the_apps_or_of_this_fleets_is_imported(self) -> None:
+        fleet, root = self.fleet(), copy(self, APPS[0], repository=False)
+        marker = temporary(self) / "ran"
+        for where in (root, fleet):
+            shadow_the_standard_library(where, marker)
+        write(root, "fleet_tools/cli.py", f"open({str(marker)!r}, 'a').write('the app\\n')\n")
+        write(fleet, "fleet_tools/cli.py", f"open({str(marker)!r}, 'a').write('not from the tag\\n')\n")
+        with contextlib.chdir(root), mock.patch.dict(os.environ, {"PYTHONPATH": str(root)}):
+            self.assertEqual(self.check_at(root, fleet), [])
+        self.assertFalse(marker.exists())
+
+    def test_only_a_tag_is_read(self) -> None:
+        fleet, root = self.fleet(), copy(self, APPS[0], repository=False)
+        git(fleet, "branch", "v5.1.0")
+        for version in ("v5.1.0", "v9.9.9", "main", "HEAD"):
+            with self.subTest(version=version):
+                self.assertIsNone(self.check_at(root, fleet, version))
+        shutil.rmtree(fleet / ".git", ignore_errors=True)
+        self.assertIsNone(self.check_at(root, fleet))
+        self.assertIsNone(self.check_at(root, temporary(self)))
+
+    def test_a_fleet_from_before_the_command_says_what_to_do(self) -> None:
+        before = ("import argparse\n\n\ndef main():\n    parser = argparse.ArgumentParser(prog='fleet')\n    commands = parser.add_subparsers(dest='command')\n"
+                  "    commands.add_parser('drift')\n    parser.parse_args()\n")
+        self.assertEqual(self.check_at(copy(self, APPS[0], repository=False), self.fleet(before)),
+                         ["fleet v5.0.0 has no fleet workflows: sync the content to a newer fleet first"])
+
+    def test_a_check_that_doesnt_finish_never_passes(self) -> None:
+        root = copy(self, APPS[0], repository=False)
+        for body, words in (("raise ValueError('a made-up bug')", "exit 1: ValueError: a made-up bug"), ("return 1", "exit 1: it said nothing"),
+                            ("return 3", "exit 3: it said nothing"), ("os.kill(os.getpid(), 9)", "exit -9: it said nothing")):
+            with self.subTest(body=body):
+                self.assertEqual(self.check_at(root, self.fleet(f"import os\n\n\ndef main():\n    {body}\n")),
+                                 [f"fleet v5.0.0's `fleet workflows --check` failed ({words}); run `fleet sync` to a newer fleet"])
+        with mock.patch.object(callers, "CHECK_SECONDS", 0.5):
+            (problem,) = self.check_at(root, self.fleet("import time\n\n\ndef main():\n    time.sleep(60)\n")) or []
+        self.assertIn("fleet v5.0.0's `fleet workflows --check` didn't finish", problem)
+
+    def test_a_setting_that_fleet_refuses_names_the_version_that_read_it(self) -> None:
+        root = copy(self, APPS[0], repository=False)
+        write(root, "pyproject.toml", f'{SETTINGS}newer-key = ["x"]\n')
+        (problem,) = self.check_at(root, self.fleet()) or []
+        self.assertRegex(problem, r"\A\[tool\.fleet\.workflows\] has unknown key\(s\) 'newer-key'; it takes .* \(read by fleet v5\.0\.0, the content's\)\Z")
 
 
 class Pins(unittest.TestCase):
